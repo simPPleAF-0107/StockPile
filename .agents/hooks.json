@@ -1,0 +1,54 @@
+{
+  "arthnex-safety-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/pre_tool_guard.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/pre_tool_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "arthnex-post-edit-checks": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/post_edit_check.py",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "arthnex-targeted-tests": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/run_targeted_tests.py",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
