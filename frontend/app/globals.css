@@ -1,0 +1,28 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: #0a0e17;
+  --foreground: #e4e8ef;
+}
+
+body {
+  color: var(--foreground);
+  background: var(--background);
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+/* Scrollbar styling for financial terminal feel */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: #0f1523; }
+::-webkit-scrollbar-thumb { background: #1f293f; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #2a3650; }
+
+/* Green/Red for financial data */
+.text-profit { color: #00C853; }
+.text-loss { color: #FF1744; }
+
+@layer base {
+  * { @apply border-surface-3; }
+}
