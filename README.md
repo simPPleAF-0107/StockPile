@@ -21,16 +21,16 @@ ArthNex AI is an institutional-grade investment intelligence platform that:
 ```
  ┌──────────────────────────────────────────────────────────┐
  │                    ArthNex AI Engine                     │
- │                                                         │
- │  Market Data → [Fund] [Tech] [ML] [Sentiment] [Risk]   │
- │                    ↓      ↓     ↓       ↓        ↓     │
+ │                                                          │
+ │  Market Data → [Fund] [Tech] [ML] [Sentiment] [Risk]     │
+ │                    ↓      ↓     ↓       ↓        ↓       │
  │                 Composite Scoring Engine                 │
- │                         ↓                               │
- │              Decision (BUY/HOLD/SELL/WATCH)             │
- │                         ↓                               │
- │               User Approval Required                    │
- │                         ↓                               │
- │              Paper Broker Execution                     │
+ │                         ↓                                │
+ │              Decision (BUY/HOLD/SELL/WATCH)              │
+ │                         ↓                                │
+ │               User Approval Required                     │
+ │                         ↓                                │
+ │              Paper Broker Execution                      │
  └──────────────────────────────────────────────────────────┘
 ```
 
