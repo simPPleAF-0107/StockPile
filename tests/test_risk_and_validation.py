@@ -7,13 +7,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from backend.app.portfolio.manager import IndianTradingCosts, PositionSizer, PaperBroker, BacktestMetrics
 from backend.app.data.validation.validators import (
-    OHLCVValidator,
     FundamentalValidator,
+    OHLCVValidator,
     TradeValidator,
 )
-
+from backend.app.engines.risk.engine import RiskEngine
+from backend.app.portfolio.manager import (
+    BacktestMetrics,
+    IndianTradingCosts,
+    PaperBroker,
+    PositionSizer,
+)
 
 # ═══════════════════════════════════════════════════════════════════
 # Indian Trading Costs
@@ -324,3 +329,127 @@ class TestTradeValidator:
             cash_available=5000.0,
         )
         assert result.valid is False
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Risk Engine (Stage 0.3)
+# ═══════════════════════════════════════════════════════════════════
+
+class TestRiskEngine:
+    def test_init_preserves_zero_overrides(self):
+        engine = RiskEngine(max_risk_per_position_pct=0.0, min_cash_reserve_pct=0.0)
+        assert engine.max_risk_per_position == 0.0
+        assert engine.min_cash_reserve == 0.0
+
+    def test_validate_trade_all_hard_gates(self):
+        engine = RiskEngine()
+        # Valid ₹5,000 paper trade: 10 shares @ ₹100, stop ₹97.5 => 0.5% risk, 20% alloc
+        ok = engine.validate_trade(
+            portfolio_value=5000.0,
+            cash_balance=5000.0,
+            entry_price=100.0,
+            stop_loss=97.5,
+            quantity=10,
+            sector="IT",
+            avg_daily_volume=50_000,
+        )
+        assert ok.passed is True
+
+        # Gate 0: non-positive / invalid numeric boundaries
+        assert not engine.validate_trade(0.0, 5000.0, 100.0, 95.0, 10, avg_daily_volume=50_000).passed
+        assert not engine.validate_trade(5000.0, 5000.0, 100.0, 0.0, 10, avg_daily_volume=50_000).passed
+        assert not engine.validate_trade(5000.0, 5000.0, 100.0, 105.0, 10, avg_daily_volume=50_000).passed
+        assert not engine.validate_trade(5000.0, 5000.0, 100.0, 98.0, 0, avg_daily_volume=50_000).passed
+
+        # Gate 1: suspended
+        assert not engine.validate_trade(
+            5000.0, 5000.0, 100.0, 97.5, 10, is_suspended=True, avg_daily_volume=50_000
+        ).passed
+
+        # Gate 2: stale data
+        assert not engine.validate_trade(
+            5000.0, 5000.0, 100.0, 97.5, 10, data_age_days=3, avg_daily_volume=50_000
+        ).passed
+
+        # Gate 3: position risk > 0.5% or missing stop_loss
+        assert not engine.validate_trade(
+            5000.0, 5000.0, 100.0, 97.0, 10, avg_daily_volume=50_000
+        ).passed
+        assert not engine.validate_trade(
+            5000.0, 5000.0, 100.0, None, 10, avg_daily_volume=50_000
+        ).passed
+
+        # Gate 4: stock cap > 20%
+        assert not engine.validate_trade(
+            5000.0, 5000.0, 100.0, 97.5, 10, current_stock_allocation=500.0, avg_daily_volume=50_000
+        ).passed
+
+        # Gate 5: sector cap > 35%
+        assert not engine.validate_trade(
+            5000.0, 5000.0, 100.0, 97.5, 10, sector="IT", current_sector_exposure=1000.0, avg_daily_volume=50_000
+        ).passed
+
+        # Gate 6: drawdown > 5%
+        assert not engine.validate_trade(
+            5000.0, 5000.0, 100.0, 97.5, 10, current_drawdown=-0.06, avg_daily_volume=50_000
+        ).passed
+
+        # Gate 7: cash reserve 10%
+        assert not engine.validate_trade(
+            5000.0, 1400.0, 100.0, 97.5, 10, avg_daily_volume=50_000
+        ).passed
+
+        # Gate 8: liquidity fail-closed on 0, None, or < 10_000
+        assert not engine.validate_trade(5000.0, 5000.0, 100.0, 97.5, 10, avg_daily_volume=0).passed
+        assert not engine.validate_trade(5000.0, 5000.0, 100.0, 97.5, 10, avg_daily_volume=None).passed
+        assert not engine.validate_trade(5000.0, 5000.0, 100.0, 97.5, 10, avg_daily_volume=9999).passed
+
+        # Volume participation warning > 1% of ADV
+        adv_warn = engine.validate_trade(
+            5000.0, 5000.0, 5.0, 4.9, 150, avg_daily_volume=10_000
+        )
+        assert adv_warn.passed is True
+        assert any("1%" in w for w in adv_warn.warnings)
+
+    def test_empty_holdings_preserves_explicit_cash_balance(self):
+        report = RiskEngine().compute_portfolio_risk([], cash_balance=5000.0)
+        assert report.portfolio_value == 5000.0
+        assert report.cash == 5000.0
+        assert report.invested == 0.0
+        assert report.concentration["num_holdings"] == 0
+
+    def test_compute_portfolio_risk_aligned_by_id_and_known_metrics(self):
+        holdings = [
+            {"instrument_id": 1, "quantity": 10, "current_price": 200.0, "sector": "IT"},
+            {"instrument_id": 2, "quantity": 10, "current_price": 100.0, "sector": "Banking"},
+        ]
+        r1 = [-0.10, 0.05, 0.05, -0.10, 0.05] * 4
+        r2 = [0.05, -0.05, 0.05, 0.00, -0.05] * 4
+        # Deliberately order columns [2, 1] opposite to holdings [1, 2]
+        returns_df = pd.DataFrame({2: r2, 1: r1})
+        bench = pd.Series(r1)
+
+        report = RiskEngine().compute_portfolio_risk(
+            holdings,
+            returns_df=returns_df,
+            benchmark_returns=bench,
+            cash_balance=2000.0,
+        )
+        assert report.portfolio_value == 5000.0
+        assert report.cash == 2000.0
+        assert report.invested == 3000.0
+        assert report.portfolio_volatility == pytest.approx(0.4321, abs=1e-4)
+        assert report.var_95 == pytest.approx(-200.0, abs=0.01)
+        assert report.cvar_95 == pytest.approx(-200.0, abs=0.01)
+        assert report.sharpe_ratio == pytest.approx(-2.47, abs=0.01)
+        assert report.sortino_ratio == pytest.approx(-2.99, abs=0.01)
+        assert report.max_drawdown == pytest.approx(-0.1008, abs=1e-4)
+        assert report.current_drawdown == pytest.approx(-0.0918, abs=1e-4)
+        assert report.beta_vs_nifty is not None
+        assert any("0% yield" in w or "zero" in w.lower() for w in report.warnings)
+
+    def test_identical_loss_sortino_non_none(self):
+        holdings = [{"instrument_id": 1, "quantity": 50, "current_price": 100.0, "sector": "IT"}]
+        returns_df = pd.DataFrame({1: [0.002] * 18 + [-0.010] * 2})
+        report = RiskEngine().compute_portfolio_risk(holdings, returns_df=returns_df, cash_balance=0.0)
+        assert report.sortino_ratio == pytest.approx(2.76, abs=0.01)

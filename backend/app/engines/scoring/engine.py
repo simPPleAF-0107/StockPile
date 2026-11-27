@@ -1,22 +1,34 @@
 """
-ArthNex AI — Composite Scoring & Decision Engine
+StockPile — Composite Scoring & Decision Engine
 
 Combines fundamental, technical, ML, sentiment, and quality scores
-into a unified decision with evidence and hard veto logic.
+into a unified decision with evidence, coverage requirements, and hard veto logic.
 """
 from __future__ import annotations
 
 import logging
+import math
+import numbers
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
+from decimal import Decimal
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_real(val: object) -> bool:
+    return (
+        val is not None
+        and not isinstance(val, bool)
+        and isinstance(val, numbers.Real | Decimal)
+        and math.isfinite(float(val))
+    )
 
 
 @dataclass
 class CompositeDecision:
     """Final scored decision for a stock."""
+
     symbol: str
     composite_score: float = 0.0
     decision: str = "INSUFFICIENT_EVIDENCE"
@@ -26,6 +38,11 @@ class CompositeDecision:
     vetoes: list = field(default_factory=list)
     data_quality: dict = field(default_factory=dict)
     timestamp: str = ""
+    warnings: list[str] = field(default_factory=list)
+    data_coverage: float = 0.0
+    insufficient_evidence: bool = False
+    missing_fields: list[str] = field(default_factory=list)
+    methodology_version: str = "composite-v1.0"
 
 
 class CompositeScorer:
@@ -37,12 +54,12 @@ class CompositeScorer:
         Fundamental: 30%, Technical: 25%, ML: 20%,
         Sentiment: 10%, Quality: 15%
 
-    Decision thresholds (calibrate with backtesting):
-        80-100: Strong candidate for further evaluation
-        65-79:  Potential buy / watchlist
-        45-64:  Hold / watch
-        25-44:  Weak candidate
-        0-24:   Avoid or review for exit
+    Decision thresholds:
+        80-100: STRONG_BUY
+        65-79:  BUY
+        45-64:  HOLD
+        25-44:  WATCH
+        0-24:   AVOID
     """
 
     DEFAULT_WEIGHTS = {
@@ -61,108 +78,162 @@ class CompositeScorer:
         "AVOID": 0,
     }
 
-    def __init__(self, weights: Optional[dict] = None):
-        self.weights = weights or self.DEFAULT_WEIGHTS.copy()
+    MIN_EFFECTIVE_WEIGHT = 0.50
+    MIN_SCORES_REQUIRED = 2
+
+    def __init__(self, weights: dict | None = None):
+        raw_weights = weights if weights is not None else self.DEFAULT_WEIGHTS.copy()
+        expected_keys = set(self.DEFAULT_WEIGHTS.keys())
+        if set(raw_weights.keys()) != expected_keys:
+            raise ValueError(f"Weights keys must match {sorted(expected_keys)}")
+        for k, w in raw_weights.items():
+            if not _is_finite_real(w) or float(w) < 0:
+                raise ValueError(f"Invalid weight for {k!r}: {w!r}")
+        total_w = sum(raw_weights.values())
+        if not math.isclose(total_w, 1.0, rel_tol=1e-6, abs_tol=1e-6):
+            raise ValueError(f"Weights must sum to 1.0, got {total_w}")
+        self.weights = {k: float(v) for k, v in raw_weights.items()}
 
     def score(
         self,
         symbol: str,
-        fundamental_score: Optional[float] = None,
-        technical_score: Optional[float] = None,
-        ml_score: Optional[float] = None,
-        sentiment_score: Optional[float] = None,
-        quality_score: Optional[float] = None,
-        fundamental_evidence: Optional[list] = None,
-        technical_evidence: Optional[list] = None,
+        fundamental_score: float | None = None,
+        technical_score: float | None = None,
+        ml_score: float | None = None,
+        sentiment_score: float | None = None,
+        quality_score: float | None = None,
+        fundamental_evidence: list | None = None,
+        technical_evidence: list | None = None,
         is_suspended: bool = False,
         has_stale_data: bool = False,
         liquidity_ok: bool = True,
         governance_warning: bool = False,
         data_coverage: float = 1.0,
+        ml_evidence: list | None = None,
+        sentiment_evidence: list | None = None,
+        quality_evidence: list | None = None,
     ) -> CompositeDecision:
-        """Compute composite score and decision.
-
-        Args:
-            symbol: Stock symbol
-            *_score: Individual engine scores (0-100 each)
-            *_evidence: Evidence lists from individual engines
-            is_suspended: Stock is suspended from trading
-            has_stale_data: Market data is stale (>2 trading days old)
-            liquidity_ok: Stock meets minimum liquidity threshold
-            governance_warning: Corporate governance concern
-            data_coverage: Fraction of expected data available (0-1)
-
-        Returns:
-            CompositeDecision with score, decision, evidence, and vetoes.
-        """
+        """Compute composite score and decision with full veto and coverage checks."""
         result = CompositeDecision(
             symbol=symbol,
-            timestamp=datetime.now(timezone.utc).isoformat(),
+            timestamp=datetime.now(UTC).isoformat(),
             weights=self.weights.copy(),
         )
 
-        # ── Hard vetoes (override any score) ────────────────────
+        # Validate data_coverage
+        cov_invalid = (
+            not _is_finite_real(data_coverage)
+            or float(data_coverage) < 0.0
+            or float(data_coverage) > 1.0
+        )
+        if cov_invalid:
+            result.warnings.append(f"Invalid data_coverage={data_coverage!r}; treating as 0.0")
+            effective_coverage = 0.0
+        else:
+            effective_coverage = float(data_coverage)
+        result.data_coverage = round(effective_coverage, 4)
+
+        # Validate component scores
+        raw_inputs = {
+            "fundamental": fundamental_score,
+            "technical": technical_score,
+            "ml": ml_score,
+            "sentiment": sentiment_score,
+            "quality": quality_score,
+        }
+        scores: dict[str, float | None] = {}
+        missing_fields: list[str] = []
+        effective_weight = 0.0
+
+        for key, val in raw_inputs.items():
+            if val is None:
+                scores[key] = None
+                missing_fields.append(key)
+                continue
+            if not _is_finite_real(val) or float(val) < 0.0 or float(val) > 100.0:
+                result.warnings.append(
+                    f"Invalid {key} score {val!r} outside [0, 100]; excluded"
+                )
+                scores[key] = None
+                missing_fields.append(key)
+                continue
+            scores[key] = float(val)
+            effective_weight += self.weights[key]
+
+        result.scores = scores
+        result.missing_fields = missing_fields
+        scores_available = sum(1 for v in scores.values() if v is not None)
+
+        # Always collect available evidence and data quality
+        all_evidence: list = []
+        for ev in (
+            fundamental_evidence,
+            technical_evidence,
+            ml_evidence,
+            sentiment_evidence,
+            quality_evidence,
+        ):
+            if ev:
+                all_evidence.extend(ev)
+        result.evidence = all_evidence
+        result.data_quality = {
+            "coverage": round(effective_coverage, 2),
+            "scores_available": scores_available,
+            "scores_total": 5,
+            "effective_weight": round(effective_weight, 4),
+        }
+
+        # Collect ALL applicable hard vetoes without short-circuiting
+        tradability_veto = False
+        epistemic_veto = False
+
         if is_suspended:
             result.vetoes.append("SUSPENDED: Stock is suspended from trading")
-            result.decision = "AVOID"
-            return result
-
-        if has_stale_data:
-            result.vetoes.append("STALE_DATA: Market data is not current")
-            result.decision = "INSUFFICIENT_EVIDENCE"
-            return result
+            tradability_veto = True
 
         if not liquidity_ok:
             result.vetoes.append("ILLIQUID: Stock does not meet liquidity threshold")
-            result.decision = "AVOID"
-            return result
+            tradability_veto = True
 
-        if data_coverage < 0.3:
+        if has_stale_data:
+            result.vetoes.append("STALE_DATA: Market data is not current")
+            epistemic_veto = True
+
+        if effective_coverage < 0.30:
             result.vetoes.append("INSUFFICIENT_DATA: Less than 30% of expected metrics available")
-            result.decision = "INSUFFICIENT_EVIDENCE"
+            epistemic_veto = True
+
+        if effective_weight < self.MIN_EFFECTIVE_WEIGHT or scores_available < self.MIN_SCORES_REQUIRED:
+            result.vetoes.append(
+                f"INSUFFICIENT_ENGINE_WEIGHT: Available engine weight {effective_weight:.2f} "
+                f"({scores_available}/5 engines) below minimum threshold"
+            )
+            epistemic_veto = True
+
+        if governance_warning:
+            result.vetoes.append(
+                "GOVERNANCE_WARNING: Corporate governance concern — score capped at 60"
+            )
+
+        if tradability_veto or epistemic_veto:
+            result.insufficient_evidence = epistemic_veto
+            result.decision = "AVOID" if tradability_veto else "INSUFFICIENT_EVIDENCE"
+            result.composite_score = 0.0
             return result
 
-        # ── Score components ────────────────────────────────────
-        scores = {}
-        effective_weight = 0.0
-
-        for key, (score_val, weight_key) in {
-            "fundamental": (fundamental_score, "fundamental"),
-            "technical": (technical_score, "technical"),
-            "ml": (ml_score, "ml"),
-            "sentiment": (sentiment_score, "sentiment"),
-            "quality": (quality_score, "quality"),
-        }.items():
-            if score_val is not None:
-                scores[key] = score_val
-                effective_weight += self.weights[weight_key]
-            else:
-                scores[key] = None
-
-        result.scores = scores
-
-        # ── Compute weighted composite ──────────────────────────
-        if effective_weight == 0:
-            result.decision = "INSUFFICIENT_EVIDENCE"
-            return result
-
+        # Weighted renormalization across valid components
         composite = 0.0
         for key, score_val in scores.items():
             if score_val is not None:
-                # Renormalize weights to account for missing scores
                 normalized_weight = self.weights[key] / effective_weight
                 composite += normalized_weight * score_val
 
         result.composite_score = round(composite, 1)
 
-        # ── Governance warning (soft veto — downgrades but doesn't block)
+        # Governance soft cap
         if governance_warning:
-            result.composite_score = min(result.composite_score, 60)
-            result.vetoes.append(
-                "GOVERNANCE_WARNING: Corporate governance concern — score capped"
-            )
+            result.composite_score = min(result.composite_score, 60.0)
 
-        # ── Determine decision ──────────────────────────────────
         s = result.composite_score
         if s >= self.DECISION_THRESHOLDS["STRONG_BUY"]:
             result.decision = "STRONG_BUY"
@@ -174,21 +245,5 @@ class CompositeScorer:
             result.decision = "WATCH"
         else:
             result.decision = "AVOID"
-
-        # ── Collect evidence ────────────────────────────────────
-        all_evidence = []
-        if fundamental_evidence:
-            all_evidence.extend(fundamental_evidence)
-        if technical_evidence:
-            all_evidence.extend(technical_evidence)
-        result.evidence = all_evidence
-
-        # ── Data quality ────────────────────────────────────────
-        result.data_quality = {
-            "coverage": round(data_coverage, 2),
-            "scores_available": len([v for v in scores.values() if v is not None]),
-            "scores_total": 5,
-            "effective_weight": round(effective_weight, 2),
-        }
 
         return result
