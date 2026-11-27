@@ -10,12 +10,14 @@ from sqlalchemy import (
     BigInteger,
     Date,
     DateTime,
-    Enum as SAEnum,
     Float,
     ForeignKey,
     Index,
     String,
     func,
+)
+from sqlalchemy import (
+    Enum as SAEnum,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -24,11 +26,13 @@ from .base import Base, BigIntPrimaryKeyMixin
 
 
 class Decision(str, enum.Enum):
+    STRONG_BUY = "STRONG_BUY"
     BUY = "BUY"
-    SELL = "SELL"
     HOLD = "HOLD"
     WATCH = "WATCH"
     AVOID = "AVOID"
+    SELL = "SELL"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
 
 
 class StockAnalysis(BigIntPrimaryKeyMixin, Base):

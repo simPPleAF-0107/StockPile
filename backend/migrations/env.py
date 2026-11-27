@@ -1,16 +1,17 @@
 """
-ArthNex AI — Alembic Migration Environment
+StockPile — Alembic Migration Environment
 
-Configured for async SQLAlchemy with PostgreSQL.
+Configured for PostgreSQL with synchronous SQLAlchemy migrations.
 """
 from __future__ import annotations
 
+import os
 import sys
 from logging.config import fileConfig
 from pathlib import Path
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import create_engine, pool
 
 # Ensure the project root is on sys.path so "backend.app" imports work
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -18,29 +19,26 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.app.config import settings  # noqa: E402
-from backend.app.database.models.base import Base  # noqa: E402
 
 # Import ALL models so Alembic can see them for autogenerate
 from backend.app.database.models import (  # noqa: E402, F401
-    user,
+    analysis,
+    audit,
+    backtest,
+    fundamental,
     instrument,
     market_data,
-    fundamental,
-    technical,
-    prediction,
     portfolio,
+    prediction,
+    technical,
     trading,
-    analysis,
-    backtest,
+    user,
     watchlist,
-    audit,
 )
+from backend.app.database.models.base import Base  # noqa: E402
 
 # Alembic Config object
 config = context.config
-
-# Override sqlalchemy.url from our settings
-config.set_main_option("sqlalchemy.url", settings.database_url_sync)
 
 # Logging
 if config.config_file_name is not None:
@@ -50,13 +48,19 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def get_database_url() -> str:
+    """Resolve sync DB URL directly without passing credentials through configparser."""
+    return os.environ.get("ALEMBIC_DATABASE_URL") or settings.database_url_sync
+
+
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode (emit SQL without DB connection)."""
-    url = config.get_main_option("sqlalchemy.url")
+    url = get_database_url()
     context.configure(
         url=url,
         target_metadata=target_metadata,
         literal_binds=True,
+        compare_type=True,
         dialect_opts={"paramstyle": "named"},
     )
 
@@ -66,9 +70,8 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations against a live database."""
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
+    connectable = create_engine(
+        get_database_url(),
         poolclass=pool.NullPool,
     )
 
@@ -76,6 +79,7 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
+            compare_type=True,
         )
 
         with context.begin_transaction():
