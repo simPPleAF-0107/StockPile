@@ -1,27 +1,25 @@
-version: "3.9"
-
 services:
   db:
     image: postgres:16-alpine
-    container_name: arthnex-db
+    container_name: stockpile-db
     environment:
-      POSTGRES_USER: arthnex
-      POSTGRES_PASSWORD: arthnex_dev
-      POSTGRES_DB: arthnex_db
+      POSTGRES_USER: ${POSTGRES_USER:-stockpile}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-stockpile_db}
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U arthnex -d arthnex_db"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-stockpile} -d $${POSTGRES_DB:-stockpile_db}"]
       interval: 5s
       timeout: 3s
       retries: 5
 
   redis:
     image: redis:7-alpine
-    container_name: arthnex-redis
+    container_name: stockpile-redis
     ports:
       - "6379:6379"
     healthcheck:
@@ -32,15 +30,18 @@ services:
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: arthnex-backend
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: stockpile-backend
     ports:
       - "8000:8000"
     volumes:
-      - ./backend:/app
-      - ./data:/data
-      - ./ml:/ml
+      - ./backend:/app/backend
+      - ./ml:/app/ml
+      - ./pyproject.toml:/app/pyproject.toml:ro
+    environment:
+      PYTHONPATH: /app
+      TRADING_MODE: PAPER
     env_file:
       - .env
     depends_on:
@@ -48,18 +49,21 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: arthnex-frontend
+    container_name: stockpile-frontend
     ports:
       - "3000:3000"
     volumes:
       - ./frontend:/app
       - /app/node_modules
+    environment:
+      NEXT_PUBLIC_API_URL: /api/v1
+      BACKEND_INTERNAL_URL: http://backend:8000
     env_file:
       - .env
     depends_on:

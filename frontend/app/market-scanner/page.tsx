@@ -1,30 +1,23 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
-  Search,
-  SlidersHorizontal,
-  TrendingUp,
-  TrendingDown,
   ArrowUpDown,
   Filter,
   RefreshCw,
+  Search,
+  SlidersHorizontal,
 } from 'lucide-react';
-
-interface ScanResult {
-  symbol: string;
-  company_name: string;
-  sector: string;
-  composite_score: number;
-  fundamental_score: number;
-  technical_score: number;
-  decision: string;
-  trend: string;
-  rsi: number;
-  relative_volume: number;
-  price: number;
-  change_pct: number;
-}
+import {
+  EmptyStateCard,
+  ErrorBanner,
+  LoadingCard,
+  PaperDisclaimerBanner,
+} from '@/components/ui/StateBanner';
+import { formatNum, formatPct } from '@/lib/format';
+import { api } from '@/services/api';
+import type { ScannerRequest, ScannerResult } from '@/types/api';
 
 const SECTORS = [
   'All Sectors',
@@ -34,265 +27,408 @@ const SECTORS = [
   'Consumer Goods',
   'Energy',
   'Automobile',
-  'Infrastructure',
+  'Industrials',
   'Metals & Mining',
-  'Pharma',
   'Telecom',
 ];
 
-const MARKET_CAPS = ['All', 'Large Cap', 'Mid Cap', 'Small Cap'];
-const TRENDS = ['All', 'BULLISH', 'BEARISH', 'SIDEWAYS'];
+const EXCHANGES = ['ALL', 'NSE', 'BSE'] as const;
+const MARKET_CAPS = ['ALL', 'LARGE', 'MID', 'SMALL'] as const;
+const TRENDS = ['ALL', 'BULLISH', 'BEARISH', 'SIDEWAYS'] as const;
+const VOLUME_FILTERS = ['ALL', 'HIGH', 'ELEVATED', 'NORMAL', 'LOW'] as const;
 
-function ScoreBadge({ score }: { score: number }) {
+type SortField =
+  | 'composite_score'
+  | 'fundamental_score'
+  | 'technical_score'
+  | 'sentiment_score'
+  | 'quality_score'
+  | 'rsi'
+  | 'relative_volume';
+
+function ScoreBadge({ score }: { score: number | null | undefined }) {
+  if (score === null || score === undefined || !Number.isFinite(score)) {
+    return <span className="font-mono text-xs text-gray-500">—</span>;
+  }
   const color =
     score >= 80
-      ? 'text-green-400 bg-green-400/10'
+      ? 'bg-green-400/10 text-green-400'
       : score >= 65
-        ? 'text-brand-300 bg-brand-300/10'
+        ? 'bg-brand-300/10 text-brand-300'
         : score >= 45
-          ? 'text-amber-400 bg-amber-400/10'
-          : 'text-red-400 bg-red-400/10';
-  return (
-    <span className={`px-2 py-0.5 rounded text-xs font-semibold ${color}`}>
-      {score.toFixed(0)}
-    </span>
-  );
+          ? 'bg-amber-400/10 text-amber-400'
+          : 'bg-red-400/10 text-red-400';
+  return <span className={`rounded px-2 py-0.5 font-mono text-xs font-semibold ${color}`}>{score.toFixed(1)}</span>;
 }
 
 function DecisionBadge({ decision }: { decision: string }) {
   const styles: Record<string, string> = {
-    STRONG_BUY: 'bg-green-500/20 text-green-400 border-green-500/30',
-    BUY: 'bg-green-500/15 text-green-400 border-green-500/20',
-    WATCH: 'bg-amber-500/15 text-amber-400 border-amber-500/20',
-    HOLD: 'bg-blue-500/15 text-blue-400 border-blue-500/20',
-    SELL: 'bg-red-500/15 text-red-400 border-red-500/20',
-    AVOID: 'bg-red-500/20 text-red-400 border-red-500/30',
+    STRONG_BUY: 'border-green-500/30 bg-green-500/20 text-green-400',
+    BUY: 'border-green-500/20 bg-green-500/15 text-green-400',
+    WATCH: 'border-amber-500/20 bg-amber-500/15 text-amber-400',
+    HOLD: 'border-blue-500/20 bg-blue-500/15 text-blue-400',
+    SELL: 'border-red-500/20 bg-red-500/15 text-red-400',
+    AVOID: 'border-red-500/30 bg-red-500/20 text-red-400',
+    INSUFFICIENT_EVIDENCE: 'border-gray-500/30 bg-gray-500/15 text-gray-300',
   };
   return (
     <span
-      className={`px-2 py-0.5 rounded border text-xs font-semibold ${styles[decision] || 'bg-surface-3 text-gray-400 border-surface-3'}`}
+      className={`rounded border px-2 py-0.5 text-xs font-semibold ${styles[decision] || 'border-surface-3 bg-surface-3 text-gray-300'}`}
     >
-      {decision.replace('_', ' ')}
+      {decision.replace(/_/g, ' ')}
     </span>
   );
 }
 
+function getNumericSortValue(row: ScannerResult, field: SortField): number {
+  switch (field) {
+    case 'composite_score':
+      return row.scores.composite_score ?? Number.NEGATIVE_INFINITY;
+    case 'fundamental_score':
+      return row.scores.fundamental_score ?? Number.NEGATIVE_INFINITY;
+    case 'technical_score':
+      return row.scores.technical_score ?? Number.NEGATIVE_INFINITY;
+    case 'sentiment_score':
+      return row.scores.sentiment_score ?? Number.NEGATIVE_INFINITY;
+    case 'quality_score':
+      return row.scores.quality_score ?? Number.NEGATIVE_INFINITY;
+    case 'rsi':
+      return row.rsi ?? Number.NEGATIVE_INFINITY;
+    case 'relative_volume':
+      return row.relative_volume ?? Number.NEGATIVE_INFINITY;
+  }
+}
+
 export default function MarketScannerPage() {
+  const [exchange, setExchange] = useState<(typeof EXCHANGES)[number]>('ALL');
   const [sector, setSector] = useState('All Sectors');
-  const [marketCap, setMarketCap] = useState('All');
-  const [trend, setTrend] = useState('All');
+  const [marketCap, setMarketCap] = useState<(typeof MARKET_CAPS)[number]>('ALL');
+  const [trend, setTrend] = useState<(typeof TRENDS)[number]>('ALL');
+  const [volumeFilter, setVolumeFilter] = useState<(typeof VOLUME_FILTERS)[number]>('ALL');
   const [minScore, setMinScore] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [results, setResults] = useState<ScanResult[]>([]);
-  const [sortBy, setSortBy] = useState<string>('composite_score');
+  const [sortBy, setSortBy] = useState<SortField>('composite_score');
   const [sortAsc, setSortAsc] = useState(false);
 
-  const handleScan = async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (sector !== 'All Sectors') params.set('sectors', sector);
-      if (marketCap !== 'All') params.set('market_cap', marketCap);
-      if (trend !== 'All') params.set('trend', trend);
-      if (minScore > 0) params.set('min_composite_score', String(minScore));
-      params.set('sort_by', sortBy);
-      params.set('limit', '100');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+  const [results, setResults] = useState<ScannerResult[]>([]);
+  const [total, setTotal] = useState(0);
+  const [source, setSource] = useState('postgresql');
+  const [note, setNote] = useState<string | undefined>(undefined);
 
-      const res = await fetch(`/api/v1/scanner?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setResults(data.items || []);
-      }
-    } catch {
-      // Scanner not yet connected
+  const runScan = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const payload: ScannerRequest = {
+      sort_by: sortBy,
+      limit: 100,
+      offset: 0,
+    };
+    if (exchange !== 'ALL') payload.exchange = exchange;
+    if (sector !== 'All Sectors') payload.sectors = [sector];
+    if (marketCap !== 'ALL') payload.market_cap = marketCap;
+    if (trend !== 'ALL') payload.trend = trend;
+    if (volumeFilter !== 'ALL') payload.volume_filter = volumeFilter;
+    if (minScore > 0) payload.min_composite_score = minScore;
+
+    try {
+      const data = await api.runScanner(payload);
+      setResults(data.results || []);
+      setTotal(data.total ?? 0);
+      setSource(data.source || 'postgresql');
+      setNote(data.note);
+    } catch (err) {
+      setError(err);
       setResults([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [exchange, marketCap, minScore, sector, sortBy, trend, volumeFilter]);
 
-  const handleSort = (col: string) => {
-    if (sortBy === col) setSortAsc(!sortAsc);
-    else {
+  useEffect(() => {
+    void runScan();
+  }, [runScan]);
+
+  const handleSort = (col: SortField) => {
+    if (sortBy === col) {
+      setSortAsc((prev) => !prev);
+    } else {
       setSortBy(col);
       setSortAsc(false);
     }
   };
 
-  const sortedResults = [...results].sort((a, b) => {
-    const va = (a as Record<string, unknown>)[sortBy] as number;
-    const vb = (b as Record<string, unknown>)[sortBy] as number;
-    return sortAsc ? va - vb : vb - va;
-  });
+  const sortedResults = useMemo(() => {
+    return [...results].sort((a, b) => {
+      const va = getNumericSortValue(a, sortBy);
+      const vb = getNumericSortValue(b, sortBy);
+      return sortAsc ? va - vb : vb - va;
+    });
+  }, [results, sortAsc, sortBy]);
 
   return (
-    <div className="max-w-[1600px] mx-auto space-y-6">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-white">Market Scanner</h1>
-        <p className="text-sm text-gray-400 mt-1">
-          Scan NSE & BSE equities across fundamental, technical, and ML dimensions
-        </p>
+    <div className="mx-auto max-w-[1600px] space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Market Scanner</h1>
+          <p className="mt-1 text-sm text-gray-400">
+            DB-backed screening across latest persisted StockAnalysis records ({source})
+          </p>
+        </div>
+        <span className="rounded-lg border border-surface-3 bg-surface-1 px-3 py-1.5 font-mono text-xs text-gray-300">
+          Matches: {total}
+        </span>
       </div>
 
-      {/* Filters */}
-      <div className="bg-surface-1 rounded-xl border border-surface-3 p-4">
-        <div className="flex items-center gap-2 mb-3">
-          <Filter className="w-4 h-4 text-brand-400" />
-          <span className="text-sm font-medium text-gray-300">Filters</span>
+      <PaperDisclaimerBanner />
+      <ErrorBanner error={error} onRetry={runScan} />
+
+      <div className="rounded-xl border border-surface-3 bg-surface-1 p-4">
+        <div className="mb-3 flex items-center gap-2">
+          <Filter className="h-4 w-4 text-brand-400" />
+          <span className="text-sm font-medium text-gray-300">Screener Filters</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-7">
           <select
+            aria-label="Exchange"
+            value={exchange}
+            onChange={(e) => setExchange(e.target.value as (typeof EXCHANGES)[number])}
+            className="rounded-lg border border-surface-3 bg-surface-2 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+          >
+            {EXCHANGES.map((ex) => (
+              <option key={ex} value={ex}>
+                {ex === 'ALL' ? 'All Exchanges' : ex}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Sector"
             value={sector}
             onChange={(e) => setSector(e.target.value)}
-            className="bg-surface-2 border border-surface-3 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+            className="rounded-lg border border-surface-3 bg-surface-2 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
           >
             {SECTORS.map((s) => (
-              <option key={s}>{s}</option>
+              <option key={s} value={s}>
+                {s}
+              </option>
             ))}
           </select>
           <select
+            aria-label="Market Cap"
             value={marketCap}
-            onChange={(e) => setMarketCap(e.target.value)}
-            className="bg-surface-2 border border-surface-3 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+            onChange={(e) => setMarketCap(e.target.value as (typeof MARKET_CAPS)[number])}
+            className="rounded-lg border border-surface-3 bg-surface-2 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
           >
             {MARKET_CAPS.map((m) => (
-              <option key={m}>{m}</option>
+              <option key={m} value={m}>
+                {m === 'ALL' ? 'All Caps' : `${m} Cap`}
+              </option>
             ))}
           </select>
           <select
+            aria-label="Trend"
             value={trend}
-            onChange={(e) => setTrend(e.target.value)}
-            className="bg-surface-2 border border-surface-3 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+            onChange={(e) => setTrend(e.target.value as (typeof TRENDS)[number])}
+            className="rounded-lg border border-surface-3 bg-surface-2 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
           >
             {TRENDS.map((t) => (
-              <option key={t}>{t}</option>
+              <option key={t} value={t}>
+                {t === 'ALL' ? 'All Trends' : t}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Volume Filter"
+            value={volumeFilter}
+            onChange={(e) => setVolumeFilter(e.target.value as (typeof VOLUME_FILTERS)[number])}
+            className="rounded-lg border border-surface-3 bg-surface-2 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+          >
+            {VOLUME_FILTERS.map((v) => (
+              <option key={v} value={v}>
+                {v === 'ALL' ? 'All Volume' : `${v} R.Vol`}
+              </option>
             ))}
           </select>
           <div className="flex items-center gap-2">
-            <label className="text-xs text-gray-400 whitespace-nowrap">Min Score</label>
+            <label htmlFor="min-score-input" className="whitespace-nowrap text-xs text-gray-400">
+              Min Score
+            </label>
             <input
+              id="min-score-input"
               type="number"
               min={0}
               max={100}
               value={minScore}
-              onChange={(e) => setMinScore(Number(e.target.value))}
-              className="w-20 bg-surface-2 border border-surface-3 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+              onChange={(e) => setMinScore(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+              className="w-full rounded-lg border border-surface-3 bg-surface-2 px-3 py-2 font-mono text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
             />
           </div>
           <button
-            onClick={handleScan}
+            type="button"
+            onClick={() => void runScan()}
             disabled={loading}
-            className="bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white rounded-lg px-4 py-2 text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+            className="flex items-center justify-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-brand-500 disabled:opacity-50"
           >
-            {loading ? (
-              <RefreshCw className="w-4 h-4 animate-spin" />
-            ) : (
-              <Search className="w-4 h-4" />
-            )}
-            Scan Market
+            {loading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+            Scan DB
           </button>
         </div>
       </div>
 
-      {/* Results Table */}
-      <div className="bg-surface-1 rounded-xl border border-surface-3 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-surface-3 text-gray-400 text-xs uppercase tracking-wider">
-                {[
-                  { key: 'symbol', label: 'Symbol' },
-                  { key: 'sector', label: 'Sector' },
-                  { key: 'composite_score', label: 'Composite' },
-                  { key: 'fundamental_score', label: 'Fund.' },
-                  { key: 'technical_score', label: 'Tech.' },
-                  { key: 'decision', label: 'Decision' },
-                  { key: 'trend', label: 'Trend' },
-                  { key: 'rsi', label: 'RSI' },
-                  { key: 'relative_volume', label: 'R.Vol' },
-                  { key: 'change_pct', label: 'Change' },
-                ].map(({ key, label }) => (
+      {loading && results.length === 0 ? (
+        <LoadingCard label="Running PostgreSQL market scan..." />
+      ) : sortedResults.length === 0 ? (
+        <EmptyStateCard
+          icon={<SlidersHorizontal className="h-5 w-5" />}
+          title="No persisted analyses match current filters"
+          description={
+            note ||
+            'Analyse registered NSE/BSE equities on the Stock Analysis screen first to populate persisted records in PostgreSQL.'
+          }
+          action={
+            <Link
+              href="/stock-analysis"
+              className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-xs font-medium text-white hover:bg-brand-500"
+            >
+              Open Stock Analysis
+            </Link>
+          }
+        />
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-surface-3 bg-surface-1">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-surface-3 text-left text-xs uppercase tracking-wider text-gray-400">
+                  <th className="px-4 py-3">Symbol</th>
+                  <th className="px-4 py-3">Sector</th>
+                  {(
+                    [
+                      { key: 'composite_score', label: 'Composite' },
+                      { key: 'fundamental_score', label: 'Fund.' },
+                      { key: 'technical_score', label: 'Tech.' },
+                      { key: 'sentiment_score', label: 'Sent.' },
+                      { key: 'quality_score', label: 'Quality' },
+                    ] as const
+                  ).map(({ key, label }) => (
+                    <th
+                      key={key}
+                      onClick={() => handleSort(key)}
+                      className="cursor-pointer px-4 py-3 hover:text-gray-200"
+                    >
+                      <div className="flex items-center gap-1">
+                        {label}
+                        <ArrowUpDown
+                          className={`h-3 w-3 ${sortBy === key ? 'text-brand-400' : 'text-gray-600'}`}
+                        />
+                      </div>
+                    </th>
+                  ))}
+                  <th className="px-4 py-3">Decision</th>
+                  <th className="px-4 py-3">Trend</th>
                   <th
-                    key={key}
-                    onClick={() => handleSort(key)}
-                    className="px-4 py-3 text-left cursor-pointer hover:text-gray-200 transition-colors"
+                    onClick={() => handleSort('rsi')}
+                    className="cursor-pointer px-4 py-3 hover:text-gray-200"
                   >
                     <div className="flex items-center gap-1">
-                      {label}
-                      {sortBy === key && (
-                        <ArrowUpDown className="w-3 h-3 text-brand-400" />
-                      )}
+                      RSI
+                      <ArrowUpDown
+                        className={`h-3 w-3 ${sortBy === 'rsi' ? 'text-brand-400' : 'text-gray-600'}`}
+                      />
                     </div>
                   </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-surface-3">
-              {sortedResults.length === 0 ? (
-                <tr>
-                  <td colSpan={10} className="px-4 py-12 text-center text-gray-500">
-                    <SlidersHorizontal className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                    <p>Configure filters and click &quot;Scan Market&quot; to find stocks</p>
-                  </td>
-                </tr>
-              ) : (
-                sortedResults.map((r, i) => (
-                  <tr
-                    key={i}
-                    className="hover:bg-surface-2/50 transition-colors cursor-pointer"
+                  <th
+                    onClick={() => handleSort('relative_volume')}
+                    className="cursor-pointer px-4 py-3 hover:text-gray-200"
                   >
-                    <td className="px-4 py-3">
-                      <div>
-                        <div className="font-medium text-white">{r.symbol}</div>
-                        <div className="text-xs text-gray-500 truncate max-w-[140px]">
-                          {r.company_name}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-gray-400 text-xs">{r.sector}</td>
-                    <td className="px-4 py-3">
-                      <ScoreBadge score={r.composite_score} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <ScoreBadge score={r.fundamental_score} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <ScoreBadge score={r.technical_score} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <DecisionBadge decision={r.decision} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`text-xs font-medium ${r.trend === 'BULLISH' ? 'text-green-400' : r.trend === 'BEARISH' ? 'text-red-400' : 'text-gray-400'}`}
-                      >
-                        {r.trend}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-gray-300">{r.rsi?.toFixed(1)}</td>
-                    <td className="px-4 py-3 text-gray-300">
-                      {r.relative_volume?.toFixed(1)}x
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`flex items-center gap-1 text-xs font-medium ${r.change_pct >= 0 ? 'text-green-400' : 'text-red-400'}`}
-                      >
-                        {r.change_pct >= 0 ? (
-                          <TrendingUp className="w-3 h-3" />
+                    <div className="flex items-center gap-1">
+                      R.Vol
+                      <ArrowUpDown
+                        className={`h-3 w-3 ${sortBy === 'relative_volume' ? 'text-brand-400' : 'text-gray-600'}`}
+                      />
+                    </div>
+                  </th>
+                  <th className="px-4 py-3">Coverage</th>
+                  <th className="px-4 py-3">Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-surface-3">
+                {sortedResults.map((r) => {
+                  const symLabel = r.symbol || `ID:${r.instrument.id}`;
+                  return (
+                    <tr key={r.instrument.id} className="transition-colors hover:bg-surface-2/50">
+                      <td className="px-4 py-3">
+                        {r.symbol ? (
+                          <Link
+                            href={`/stock-analysis?symbol=${encodeURIComponent(r.symbol)}&exchange=${encodeURIComponent(r.exchange || (exchange === 'BSE' ? 'BSE' : 'NSE'))}`}
+                            className="block group"
+                          >
+                            <div className="font-mono font-semibold text-brand-300 group-hover:underline">
+                              {symLabel}
+                            </div>
+                            <div className="max-w-[160px] truncate text-xs text-gray-400">
+                              {r.instrument.company_name}
+                            </div>
+                          </Link>
                         ) : (
-                          <TrendingDown className="w-3 h-3" />
+                          <div>
+                            <div className="font-mono font-medium text-white">{symLabel}</div>
+                            <div className="max-w-[160px] truncate text-xs text-gray-500">
+                              {r.instrument.company_name}
+                            </div>
+                          </div>
                         )}
-                        {r.change_pct?.toFixed(2)}%
-                      </span>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-gray-400">{r.instrument.sector || '—'}</td>
+                      <td className="px-4 py-3">
+                        <ScoreBadge score={r.scores.composite_score} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <ScoreBadge score={r.scores.fundamental_score} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <ScoreBadge score={r.scores.technical_score} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <ScoreBadge score={r.scores.sentiment_score} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <ScoreBadge score={r.scores.quality_score} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <DecisionBadge decision={r.decision} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`text-xs font-medium ${
+                            r.trend === 'BULLISH'
+                              ? 'text-green-400'
+                              : r.trend === 'BEARISH'
+                                ? 'text-red-400'
+                                : 'text-gray-400'
+                          }`}
+                        >
+                          {r.trend || '—'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-gray-300">{formatNum(r.rsi, 1)}</td>
+                      <td className="px-4 py-3 font-mono text-gray-300">
+                        {r.relative_volume !== null ? `${formatNum(r.relative_volume, 2)}x` : '—'}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-gray-300">
+                        {formatPct(r.data_coverage * 100, 0)}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-gray-500">
+                        {r.analysis_date || '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

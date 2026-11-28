@@ -1,13 +1,14 @@
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import './globals.css';
-import { Sidebar } from '@/components/layout/Sidebar';
+import { AuthProvider } from '@/components/auth/AuthContext';
+import { AppShell } from '@/components/layout/AppShell';
 
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: 'ArthNex AI — Investment Intelligence',
-  description: 'AI-Powered Investment Intelligence Platform for Indian Equity Markets',
+  title: 'StockPile — Investment Intelligence',
+  description: 'Indian Equity Investment Intelligence & Research Platform (PAPER Mode)',
 };
 
 export default function RootLayout({
@@ -18,12 +19,9 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <body className={`${inter.className} bg-surface-0 text-gray-100 antialiased`}>
-        <div className="flex h-screen overflow-hidden">
-          <Sidebar />
-          <main className="flex-1 overflow-y-auto">
-            <div className="p-6">{children}</div>
-          </main>
-        </div>
+        <AuthProvider>
+          <AppShell>{children}</AppShell>
+        </AuthProvider>
       </body>
     </html>
   );

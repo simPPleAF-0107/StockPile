@@ -44,7 +44,9 @@ data/processed/*
 # Node
 node_modules/
 .next/
+.next-test/
 out/
+*.tsbuildinfo
 
 # Docker
 docker-compose.override.yml
