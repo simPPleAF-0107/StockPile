@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["dom", "esnext"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./*"]
+    },
+    "outDir": ".next-test",
+    "rootDir": "."
+  },
+  "include": [
+    "types/api.ts",
+    "lib/format.ts",
+    "lib/proxy.ts",
+    "services/api.ts",
+    "tests/frontend.test.ts"
+  ]
+}
