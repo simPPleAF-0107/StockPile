@@ -1,13 +1,12 @@
 """
-ArthNex AI — Application Configuration
+StockPile — Application Configuration
 """
 from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Optional
 
-from pydantic import Field, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,7 +32,7 @@ class Settings(BaseSettings):
     )
 
     # ── Application ──────────────────────────────────────────
-    app_name: str = "ArthNex AI"
+    app_name: str = "StockPile"
     app_env: Environment = Environment.DEVELOPMENT
     debug: bool = True
     secret_key: str = "change-me-to-a-random-64-char-string"
@@ -41,10 +40,10 @@ class Settings(BaseSettings):
 
     # ── Database ─────────────────────────────────────────────
     database_url: str = (
-        "postgresql+asyncpg://arthnex:arthnex_dev@localhost:5432/arthnex_db"
+        "postgresql+asyncpg://stockpile:CHANGE_ME@localhost:5432/stockpile_db"
     )
     database_url_sync: str = (
-        "postgresql://arthnex:arthnex_dev@localhost:5432/arthnex_db"
+        "postgresql://stockpile:CHANGE_ME@localhost:5432/stockpile_db"
     )
 
     # ── Authentication ───────────────────────────────────────
@@ -68,9 +67,10 @@ class Settings(BaseSettings):
 
     # ── Data Providers ───────────────────────────────────────
     yfinance_enabled: bool = True
-    kite_api_key: Optional[str] = None
-    kite_api_secret: Optional[str] = None
-    kite_access_token: Optional[str] = None
+    analysis_allow_provider_fallback: bool = False
+    kite_api_key: str | None = None
+    kite_api_secret: str | None = None
+    kite_access_token: str | None = None
 
     # ── ML ───────────────────────────────────────────────────
     ml_prediction_horizon: int = 20
@@ -100,6 +100,15 @@ class Settings(BaseSettings):
                 "Complete regulatory requirements before enabling."
             )
         return v
+
+    @property
+    def is_external_provider_permitted(self) -> bool:
+        """True only in non-production environments when fallback is explicitly enabled."""
+        return (
+            self.app_env != Environment.PRODUCTION
+            and bool(self.yfinance_enabled)
+            and bool(self.analysis_allow_provider_fallback)
+        )
 
     @property
     def project_root(self) -> Path:

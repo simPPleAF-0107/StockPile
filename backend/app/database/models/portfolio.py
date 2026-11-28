@@ -6,18 +6,22 @@ from __future__ import annotations
 import enum
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     Date,
     DateTime,
-    Enum as SAEnum,
     ForeignKey,
     Index,
     Integer,
     Numeric,
     String,
     func,
+)
+from sqlalchemy import (
+    Enum as SAEnum,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -32,14 +36,21 @@ class TradingMode(str, enum.Enum):
 
 class Portfolio(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "portfolios"
-    __table_args__ = (Index("ix_portfolios_user_id", "user_id"),)
+    __table_args__ = (
+        Index("ix_portfolios_user_id", "user_id"),
+        CheckConstraint("cash_balance >= 0", name="ck_portfolios_cash_balance_nonneg"),
+        CheckConstraint("initial_capital > 0", name="ck_portfolios_initial_capital_pos"),
+    )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    initial_capital: Mapped[float] = mapped_column(Numeric(20, 2), nullable=False)
-    cash_balance: Mapped[float] = mapped_column(Numeric(20, 2), nullable=False)
+    initial_capital: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False)
+    cash_balance: Mapped[Decimal] = mapped_column(Numeric(20, 2), nullable=False)
+    realized_pnl: Mapped[Decimal] = mapped_column(
+        Numeric(20, 2), nullable=False, default=Decimal("0.00"), server_default="0"
+    )
     trading_mode: Mapped[str] = mapped_column(
         SAEnum(TradingMode, name="trading_mode_enum", create_constraint=False),
         default=TradingMode.PAPER,
@@ -59,6 +70,7 @@ class Holding(BigIntPrimaryKeyMixin, Base):
     __tablename__ = "holdings"
     __table_args__ = (
         Index("ix_holdings_portfolio_instrument", "portfolio_id", "instrument_id", unique=True),
+        CheckConstraint("quantity > 0", name="ck_holdings_quantity_pos"),
     )
 
     portfolio_id: Mapped[uuid.UUID] = mapped_column(
@@ -68,9 +80,12 @@ class Holding(BigIntPrimaryKeyMixin, Base):
         BigInteger, ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False
     )
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
-    average_price: Mapped[float] = mapped_column(Numeric(16, 4), nullable=False)
-    current_value: Mapped[float | None] = mapped_column(Numeric(20, 2), nullable=True)
-    unrealized_pnl: Mapped[float | None] = mapped_column(Numeric(20, 2), nullable=True)
+    average_price: Mapped[Decimal] = mapped_column(Numeric(16, 4), nullable=False)
+    cost_basis: Mapped[Decimal] = mapped_column(
+        Numeric(20, 2), nullable=False, default=Decimal("0.00"), server_default="0"
+    )
+    current_value: Mapped[Decimal | None] = mapped_column(Numeric(20, 2), nullable=True)
+    unrealized_pnl: Mapped[Decimal | None] = mapped_column(Numeric(20, 2), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

@@ -1,4 +1,4 @@
--- ArthNex AI — Database Initialization
+-- StockPile — Database Initialization
 -- Extensions
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
