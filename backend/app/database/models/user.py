@@ -21,6 +21,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # ── Relationships ───────────────────────────────────────
     portfolios = relationship("Portfolio", back_populates="user", lazy="selectin")
     watchlists = relationship("Watchlist", back_populates="user", lazy="selectin")
+    backtest_runs = relationship(
+        "BacktestRun", back_populates="user", lazy="noload", cascade="all, delete-orphan"
+    )
 
     def __repr__(self) -> str:
         return f"<User id={self.id!s} email={self.email!r}>"

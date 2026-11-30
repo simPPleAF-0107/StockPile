@@ -5,7 +5,6 @@ AI-Powered Investment Intelligence Platform for Indian Equity Markets
 """
 from __future__ import annotations
 
-import logging
 from contextlib import asynccontextmanager
 
 import structlog
@@ -13,6 +12,19 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from backend.app.api.analysis import router as analysis_router
+from backend.app.api.auth import router as auth_router
+from backend.app.api.backtests import router as backtest_router
+from backend.app.api.data import router as data_router
+from backend.app.api.endpoints import (
+    assistant_router,
+    risk_router,
+    scanner_router,
+    watchlist_router,
+)
+from backend.app.api.market import router as market_router
+from backend.app.api.portfolio import router as portfolio_router
+from backend.app.api.proposals import router as proposals_router
 from backend.app.config import settings
 
 # ── Structured Logging ────────────────────────────────────────────
@@ -36,18 +48,17 @@ logger = structlog.get_logger()
 # ── Lifespan ──────────────────────────────────────────────────────
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("ArthNex AI starting", mode=settings.trading_mode.value, env=settings.app_env.value)
+    logger.info("StockPile starting", mode=settings.trading_mode.value, env=settings.app_env.value)
     yield
-    logger.info("ArthNex AI shutting down")
+    logger.info("StockPile shutting down")
 
 
 # ── App ───────────────────────────────────────────────────────────
 app = FastAPI(
-    title="ArthNex AI",
+    title="StockPile",
     description=(
-        "AI-Powered Investment Intelligence Platform for Indian Equity Markets. "
-        "Combines quantitative analysis, ML prediction, risk management, and "
-        "explainable AI for evidence-based investment decisions."
+        "Indian Equity Investment Intelligence & Research Platform "
+        "with human-approved PAPER trading."
     ),
     version="0.1.0",
     lifespan=lifespan,
@@ -92,31 +103,19 @@ async def health_check():
 @app.get("/", tags=["System"])
 async def root():
     return {
-        "name": "ArthNex AI",
+        "name": "StockPile",
         "version": "0.1.0",
-        "description": "AI-Powered Investment Intelligence Platform",
+        "description": "Indian Equity Investment Intelligence & Research Platform",
         "docs": "/docs",
         "health": "/health",
     }
 
 
 # ── Register Routers ─────────────────────────────────────────────
-from backend.app.api.auth import router as auth_router
-from backend.app.api.market import router as market_router
-from backend.app.api.analysis import router as analysis_router
-from backend.app.api.portfolio import router as portfolio_router
-from backend.app.api.proposals import router as proposals_router
-from backend.app.api.endpoints import (
-    scanner_router,
-    risk_router,
-    watchlist_router,
-    backtest_router,
-    assistant_router,
-)
-
 API_PREFIX = settings.api_prefix
 
 app.include_router(auth_router, prefix=API_PREFIX)
+app.include_router(data_router, prefix=API_PREFIX)
 app.include_router(market_router, prefix=API_PREFIX)
 app.include_router(analysis_router, prefix=API_PREFIX)
 app.include_router(portfolio_router, prefix=API_PREFIX)
