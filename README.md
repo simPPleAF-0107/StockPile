@@ -1,105 +1,122 @@
-# ArthNex AI — Investment Intelligence Platform
+# StockPile — Indian Equity Investment Intelligence & Research Platform
 
-**AI-Powered Automated Investment & Trading System for the Indian Stock Market (NSE + BSE)**
+**Point-in-Time Quantitative Research, Corporate-Action-Aware Backtesting & Human-Approved Paper Trading (`INR 5,000` Initial Capital | `PAPER` Mode Enforced)**
 
-> ⚠️ **PAPER TRADING ONLY** — Live trading is disabled. This system does not guarantee returns.
-> Every recommendation requires evidence-based justification. The user approves all trades.
+> **PAPER TRADING & RESEARCH PLATFORM ONLY**
+> Live execution is disabled (`TRADING_MODE=PAPER` enforced at configuration, database, and service boundaries). StockPile does **not** constitute investment advice or guarantee returns. Canonical databases (`stockpile_db`, `stockpile_test_db`) currently contain `0` historical rows; Stage 1.4 empirical research runs are strictly gated at **`L1_TECHNICAL`** on deterministic synthetic fixtures until licensed NSE/BSE data is integrated.
 
 ---
 
-## What Is This?
+## Overview
 
-ArthNex AI is an institutional-grade investment intelligence platform that:
+StockPile (evolved from early `ArthNex AI` scaffolding) is an institutional-minded Indian equity (`NSE` / `BSE`) investment intelligence, causal backtesting, and quantitative factor research platform designed around deterministic financial math and point-in-time (`PIT`) integrity:
 
-- **Collects** live market data from NSE and BSE via broker APIs and financial data providers
-- **Analyses** stocks using 5 independent engines (Fundamental, Technical, ML, Sentiment, Risk)
-- **Scores** each stock with a weighted composite formula
-- **Recommends** Buy / Hold / Sell / Watch decisions with supporting evidence
-- **Manages risk** independently — the risk engine can veto any trade regardless of score
-- **Executes** approved trades in Paper Trading mode (Broker API integration planned)
+- **Point-in-Time Market & Fundamental Data Pipeline:** Survivorship-aware historical universe tracking (`[listed_date, delisted_date]` & half-open `[effective_from, effective_to)` index constituent intervals), SHA-256 idempotent ingestion batches, normalized `INR`-only validation, corporate-action adjustment (`SPLIT`, `BONUS`, `DIVIDEND`, fail-closed `RIGHTS`/`MERGER` slicing), and SEBI LODR PIT fundamental revisions (`< 15:30 IST` holiday/weekend cutoff).
+- **Deterministic Analytical Engines:** Standalone Fundamental (`Piotroski F-Score`, `Altman Z`, profitability/growth), Technical (`RSI`, `MACD`, `Bollinger`, `ADX`, `Supertrend`, `Ichimoku`), Quantitative Factor, Sentiment, ML (`train/val/test` chronological splits), Composite Scorer, and Independent Risk Engine (`8` hard gates).
+- **Chronological Backtesting Engine & API (`Stage 1.3`):** Signal-close-$t$ to next-session-open-$t+1$ execution, `T+1` settlement, FIFO lots, pre-split dividend receivables, configurable Indian statutory delivery cost presets, full PostgreSQL persistence (`33c8a72e4933`), IDOR user isolation, and idempotency keys.
+- **Multi-Stock Quantitative Research Engine (`Stage 1.4 WS1–WS2`):** Immutable 22-field static `FactorSpec` registry (`21` registered factors, `5` Tier-A primaries, zero runtime `eval()`), single-track SEBI LODR TTM aggregator (`Q4` synthesis + restatement drift safeguard, `Q2` rolling OCF/FCF, `BookEquity = total_equity` else `TA - TL`), causal dual-date forward returns & delisting `-100%` stress ledger, strict 7-category missingness precedence, and cross-sectional `MAD -> rank/z-score -> sector/size OLS` processing.
+- **Human-Approved Paper Trading Terminal:** Next.js 15 dark terminal UI behind a same-origin BFF `/api/[...path]` proxy with Argon2id + JWT authentication and mandatory explicit human approval & expiry revalidation on every paper order.
 
 ```
- ┌──────────────────────────────────────────────────────────┐
- │                    ArthNex AI Engine                     │
- │                                                          │
- │  Market Data → [Fund] [Tech] [ML] [Sentiment] [Risk]     │
- │                    ↓      ↓     ↓       ↓        ↓       │
- │                 Composite Scoring Engine                 │
- │                         ↓                                │
- │              Decision (BUY/HOLD/SELL/WATCH)              │
- │                         ↓                                │
- │               User Approval Required                     │
- │                         ↓                                │
- │              Paper Broker Execution                      │
- └──────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         StockPile Architecture                          │
+│                                                                         │
+│  PIT Ingestion & Providers ──▶ CA Clean-Slice & SEBI LODR Fundamentals  │
+│         (INR-only, SHA-256)          │                  │               │
+│                                      ▼                  ▼               │
+│  [Analysis Engines: Fund · Tech · Quant · ML · Sentiment]  [Research]   │
+│                     │                                    (PITPanel &    │
+│                     ▼                                     22-Field Spec)│
+│          Composite Scorer + Independent Risk Gates                      │
+│                     │                                                   │
+│        ┌────────────┴─────────────────────────┐                         │
+│        ▼                                      ▼                         │
+│  Trade Proposals ──▶ Human Approval     Chronological BacktestEngine    │
+│        │            (Expires & Gates)   (Next-Open, T+1, INR Costs)     │
+│        ▼                                      │                         │
+│  Paper Broker (INR 5,000, PAPER Only)   PostgreSQL Persistence & API    │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Architecture
+---
 
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| **Backend API** | FastAPI + Python 3.11 | REST API, analysis orchestration |
-| **Database** | PostgreSQL + SQLAlchemy 2.0 | Market data, instruments, portfolios |
-| **Analysis Engines** | NumPy, Pandas, scikit-learn, XGBoost | Technical/fundamental/ML analysis |
-| **Frontend** | Next.js 15 + React 19 + Tailwind CSS | Financial terminal dashboard |
-| **ML Pipeline** | scikit-learn, XGBoost, LightGBM | Predictive models |
-| **Task Scheduler** | APScheduler | Automated daily scans |
+## Current Platform Status (`2026-12-01`)
+
+| Phase / Stage | Status | Highlights & Verification |
+| :--- | :---: | :--- |
+| **Phase 0 (`Stages 0.1–0.7`)** | **Complete** | Alembic PostgreSQL baseline, engine/ML/risk fixes, canonical `AnalysisResult`, `PAPER` DB/service constraints, JWT/Argon2id auth, Next.js 15 BFF proxy & UI, E2E acceptance (`GO / APPROVED`). |
+| **Phase 1 (`Stages 1.1–1.2.1`)** | **Complete** | Historical universe/constituent schema (`4adebb6a26ed`), corporate-action normalization (`58e28da1e0db`), CSV/market-cap loaders, offline `LocalCSV` & `Synthetic` providers, `/api/v1/data/*` endpoints. |
+| **Phase 1 (`Stage 1.3 WS3–WS6`)** | **Complete** | `BacktestEngine`, statutory fee schedules, persistence migration `33c8a72e4933` (`29` domain tables across `stockpile_db` & `stockpile_test_db`), `/api/v1/backtests/*`, live Uvicorn E2E (`GO / APPROVED`). |
+| **Phase 1 (`Stage 1.4 WS1–WS2`)** | **Complete (`L1_TECHNICAL`)** | Statistical research blueprint (`WS1`), hardened Stage 1.1 ingestion, bounded `<= 500` research `data_loader.py`, `backend/app/research/`, `N=36 × T=1,008` L1 synthetic tests (`236/236` total passing), dual Quant + QA `GO / APPROVED`. |
+| **Phase 1 (`Stage 1.4 WS3–WS5` & `1.5–1.8`)** | **Planned / Pending** | Statistical inference (`Bartlett HAC`, `BY`/`Holm`, `DSR`, regime OLS, `K`-tranches), `FactorQuintileStrategy`, Stage 1.4 persistence/API, live/licensed NSE/BSE data, ML Stage 1.6 upgrades. |
+
+See [PROJECT_STATE.md](./docs/PROJECT_STATE.md), [PHASE1_ROADMAP.md](./docs/PHASE1_ROADMAP.md), and [PHASE1_STAGE_1_4_WORKSTREAM_2_REPORT.md](./docs/PHASE1_STAGE_1_4_WORKSTREAM_2_REPORT.md) for full verified details.
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| **Backend API** | Python 3.11+, FastAPI (`0.115.6`), Uvicorn (`0.34.0`), Pydantic v2 (`2.10.4`), `structlog` |
+| **Database & Migrations** | PostgreSQL, SQLAlchemy 2.0 (`asyncpg` + `psycopg2`), Alembic (`1.14.1`) — **`29` domain tables** at revision `33c8a72e4933` |
+| **Security & Auth** | `argon2-cffi` (with legacy `bcrypt` login migration), `python-jose` `HS256` JWT + `HttpOnly` refresh cookies |
+| **Quantitative & Research** | NumPy (`1.26.4`), Pandas (`2.2.3`), SciPy (`1.14.1`), PyArrow (`18.1.0`) |
+| **ML Pipeline (Optional)** | Scikit-learn, XGBoost, LightGBM, SHAP (`backend/requirements-ml.txt`) |
+| **Frontend Terminal** | Next.js 15 (`15.1.0`), React 19, TypeScript (`5.7.2`), Tailwind CSS, Radix UI, Lightweight Charts (`4.2.2`), Recharts |
+
+---
 
 ## Quick Start
 
 ### Prerequisites
 
-- Python 3.11+
-- Node.js 20+
-- PostgreSQL 15+ (or Docker)
+- Python **3.11+**
+- Node.js **20+**
+- PostgreSQL **15+** (tested on PostgreSQL 18.6)
 - Git
 
 ### 1. Clone & Configure
 
 ```bash
-git clone <repo-url> StockPile
+git clone https://github.com/simPPleAF-0107/StockPile.git
 cd StockPile
 cp .env.example .env
-# Edit .env with your database credentials
+# Update .env with local PostgreSQL credentials and a unique 64-char SECRET_KEY
 ```
 
-### 2. Start PostgreSQL
+### 2. Initialize PostgreSQL
 
 ```bash
-# Option A: Docker
-docker-compose up -d postgres
-
-# Option B: Local PostgreSQL
+# Create canonical database / role (or configure Docker Postgres)
 psql -U postgres -f scripts/init_db.sql
+# Apply Alembic migrations from repository root
+alembic -c backend/alembic.ini upgrade head
 ```
 
-### 3. Backend Setup
+### 3. Backend Setup & Run (`Repository Root`)
+
+Run Python tools and FastAPI from the **repository root** so `backend.*` imports resolve cleanly:
 
 ```bash
-cd backend
 python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# Linux/Mac:
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# Linux / macOS:
 # source .venv/bin/activate
 
-pip install -r requirements.txt
+pip install -r backend/requirements.txt
+# Optional dev / ML packages:
+pip install -r backend/requirements-dev.txt
 
-# Run database migrations
-cd ..
-alembic -c backend/alembic.ini upgrade head
+# Verify schema parity
+alembic -c backend/alembic.ini check
 
-# Seed instruments
-python -m backend.app.data.ingestion.instrument_loader
-
-# Load price data
-python -m backend.app.data.ingestion.price_loader
-
-# Start the API server
+# Start FastAPI backend
 uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### 4. Frontend Setup
+### 4. Frontend Setup & Run
 
 ```bash
 cd frontend
@@ -107,201 +124,152 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000)
+Open [http://localhost:3000](http://localhost:3000) (the Next.js BFF route `/api/[...path]` proxies requests to FastAPI on port `8000`).
 
-### 5. Full Stack with Docker
+---
 
-```bash
-docker-compose up --build
-```
+## Repository Structure
 
-## Project Structure
-
-```
+```text
 StockPile/
+├── .agents/                          # Workspace rules, specialist agents, domain skills & hooks
 ├── backend/
 │   ├── app/
-│   │   ├── api/              # FastAPI route handlers
-│   │   │   ├── auth.py       # Registration, login, JWT
-│   │   │   ├── analysis.py   # Stock analysis endpoints
-│   │   │   ├── market.py     # Market data & indices
-│   │   │   ├── portfolio.py  # Portfolio CRUD
-│   │   │   ├── proposals.py  # Trade approval workflow
-│   │   │   ├── endpoints.py  # Scanner, risk, watchlist, backtest
-│   │   │   └── schemas.py    # Pydantic v2 request/response models
-│   │   ├── core/             # Security, auth, market calendar
+│   │   ├── api/                      # FastAPI routers: auth, data, market, analysis, portfolio,
+│   │   │                             #   proposals, backtests, endpoints (scanner/risk/watchlist/assistant)
+│   │   ├── backtesting/              # Stage 1.3 chronological engine: types, costs, execution,
+│   │   │                             #   strategies, metrics, engine, data_loader (WS2 bundle extensions)
+│   │   ├── core/                     # Argon2id/JWT security, dependencies, Indian market calendar
 │   │   ├── data/
-│   │   │   ├── ingestion/    # Instrument, price, index loaders
-│   │   │   ├── providers/    # Yahoo Finance, NSE data providers
-│   │   │   └── validation/   # OHLCV, fundamental, trade validators
+│   │   │   ├── ingestion/            # Universe, price, index, instrument, fundamental, CSV, market-cap, batches
+│   │   │   ├── normalization/        # Corporate actions (split/bonus/div/rights quarantine) & adjuster
+│   │   │   ├── providers/            # Provider base, LocalCSV, Synthetic, external adapters (fallback gated)
+│   │   │   └── validation/           # OHLCV, fundamental & trade validators
 │   │   ├── database/
-│   │   │   ├── models/       # SQLAlchemy ORM models (14 tables)
-│   │   │   ├── repositories/ # Data access layer
-│   │   │   └── session.py    # Async + sync DB sessions
-│   │   ├── engines/
-│   │   │   ├── fundamental/  # Piotroski F-Score, Altman Z, sector scoring
-│   │   │   ├── technical/    # RSI, MACD, Bollinger, ADX, Supertrend, Ichimoku
-│   │   │   ├── scoring/      # Weighted composite scorer
-│   │   │   ├── sentiment/    # News & announcement analysis
-│   │   │   ├── risk/         # VaR, CVaR, position limits, 8 hard gates
-│   │   │   ├── prediction/   # ML prediction engine
-│   │   │   └── quant/        # Multi-factor model, regime detection
-│   │   ├── portfolio/        # Indian trading costs, paper broker, backtesting
-│   │   ├── config.py         # Pydantic settings with validation
-│   │   └── main.py           # FastAPI app entry point
-│   ├── migrations/           # Alembic database migrations
+│   │   │   ├── models/               # SQLAlchemy 2.0 ORM models (29 domain tables)
+│   │   │   ├── repositories/         # Data access repositories
+│   │   │   └── session.py            # Async & sync PostgreSQL session factories
+│   │   ├── engines/                  # Contracts & standalone analytical engines:
+│   │   │                             #   fundamental, technical, scoring, sentiment, risk, prediction, quant
+│   │   ├── portfolio/                # Portfolio manager & paper-trading Decimal broker accounting
+│   │   ├── research/                 # Stage 1.4 PIT quantitative research engine:
+│   │   │                             #   specs, corporate_actions, fundamentals, forward_returns,
+│   │   │                             #   factors, processor, panel
+│   │   ├── services/                 # AnalysisService, PaperTradingService, BacktestService
+│   │   ├── config.py                 # Pydantic settings (TRADING_MODE=PAPER & fallback guardrails)
+│   │   └── main.py                   # FastAPI application entrypoint
+│   ├── migrations/                   # Alembic environment & 5 versioned migrations -> 33c8a72e4933 (head)
+│   ├── requirements.txt              # Core backend dependencies
+│   ├── requirements-dev.txt          # pytest, ruff, mypy tooling
+│   ├── requirements-ml.txt           # Optional scikit-learn, xgboost, lightgbm, shap
 │   ├── alembic.ini
-│   ├── requirements.txt
 │   └── Dockerfile
-├── frontend/
-│   ├── app/                  # Next.js App Router pages
-│   │   ├── page.tsx          # Dashboard overview
-│   │   ├── market-scanner/   # Multi-filter stock scanner
-│   │   ├── stock-analysis/   # Deep stock analysis
-│   │   ├── portfolio/        # Holdings & P&L
-│   │   ├── risk-centre/      # Risk monitoring
-│   │   ├── approvals/        # Trade approval workflow
-│   │   └── assistant/        # AI research chat
-│   ├── components/           # Reusable UI components
-│   ├── services/             # API client
-│   └── Dockerfile
-├── ml/
-│   ├── features/             # Feature engineering (50+ features)
-│   └── training/             # Model training (RF, XGBoost)
-├── tests/                    # pytest test suite
-├── scripts/                  # Database init scripts
+├── docs/                             # Source-of-truth engineering state, ADRs, roadmap & stage reports
+├── frontend/                         # Next.js 15 App Router dark financial-terminal UI & BFF proxy
+├── ml/                               # Point-in-time feature builder & XGBoost/RF training pipeline
+├── scripts/                          # PostgreSQL init scripts
+├── tests/                            # Pytest suite (236 tests + tests/fixtures/stage14_synthetic_fixture.py)
 ├── docker-compose.yml
-├── pyproject.toml
+├── pyproject.toml                    # Pytest, Ruff & Mypy configuration
 └── README.md
 ```
 
-## Analysis Engines
+---
 
-### Composite Score Formula
+## Analysis, Risk & Cost Model Details
 
-$$S = 0.30F + 0.25T + 0.20M + 0.10N + 0.15R$$
+### Composite Analysis Formula ([scoring/engine.py](./backend/app/engines/scoring/engine.py))
 
-| Weight | Engine | What It Evaluates |
-|--------|--------|-------------------|
-| 30% | **Fundamental (F)** | ROE, ROCE, P/E, D/E, Piotroski, Altman Z |
-| 25% | **Technical (T)** | RSI, MACD, SMA/EMA, Bollinger, ADX, Supertrend |
-| 20% | **ML Prediction (M)** | XGBoost/Random Forest probability of outperformance |
-| 10% | **Sentiment (N)** | News & corporate announcement classification |
-| 15% | **Risk Quality (R)** | Portfolio fit, liquidity, correlation, drawdown |
+$$S = w_F F + w_T T + w_M M + w_N N + w_Q Q$$
 
-### Decision Thresholds
+Default weights: **Fundamental (30%)**, **Technical (25%)**, **ML (20%)**, **Sentiment (10%)**, **Quality (15%)** (`HOLD` / `INSUFFICIENT_EVIDENCE` enforced when data coverage or vetoes fail).
 
-| Score | Decision |
-|-------|----------|
-| 80–100 | Strong candidate |
-| 65–79 | Potential buy / watchlist |
-| 45–64 | Hold / watch |
-| 25–44 | Weak candidate |
-| 0–24 | Avoid / review for exit |
+### Risk Management Hard Gates ([config.py](./backend/app/config.py))
 
-### Hard Vetoes (override any score)
+The Risk Engine evaluates independently and vetoes violating proposals:
 
-- Risk engine failure → automatic HOLD
-- Missing critical data → degraded confidence
-- Major negative corporate event → AVOID
-- Circuit limit hit → WAIT
+| Gate | Default Limit |
+| :--- | :--- |
+| Trading Mode | `PAPER` only (`LIVE` validator raises `ValueError`) |
+| Initial Capital | `INR 5,000.00` |
+| Max Risk per Position | `0.5%` of capital |
+| Max Single Stock Allocation | `20.0%` |
+| Max Sector Exposure | `35.0%` |
+| Max Portfolio Drawdown | `5.0%` |
+| Minimum Cash Reserve | `10.0%` |
+| Leverage & Short Selling | Disabled (`false`) |
+| External Provider Fallback | Disabled (`analysis_allow_provider_fallback=false`) |
 
-## Risk Management
+### Configurable Backtest Cost Schedule ([backtesting/costs.py](./backend/app/backtesting/costs.py))
 
-The risk engine operates **independently** and can reject any trade:
+Default Stage 1.3 research preset `india_delivery_configurable_v1` models Indian delivery charges in `Decimal` *(marked `is_verified_exchange_tariff=False` until verified against live exchange/DP circulars)*:
 
-| Gate | Limit |
-|------|-------|
-| Max risk per position | 0.5% of capital |
-| Max single stock allocation | 20% |
-| Max sector exposure | 35% |
-| Max portfolio drawdown | 5% |
-| Min cash reserve | 10% |
-| Leverage | Disabled |
-| Short selling | Disabled |
+| Component | Default Research Assumption |
+| :--- | :--- |
+| Brokerage | Zero (`INR 0.00`) or configurable `flat` / `capped_pct` / `floor_pct` |
+| STT (Buy / Sell Delivery) | `0.10%` buy and `0.10%` sell |
+| Exchange Transaction Charges | `0.00307%` |
+| SEBI Turnover Fee | `0.0001%` |
+| Stamp Duty (Buy) | `0.015%` |
+| GST | `18.0%` on brokerage + exchange + SEBI charges |
 
-### Indian Trading Costs (fully modelled)
+---
 
-| Charge | Rate |
-|--------|------|
-| STT (sell delivery) | 0.1% |
-| Exchange transaction charges | 0.00345% |
-| SEBI turnover fee | 0.0001% |
-| GST | 18% on (brokerage + exchange + SEBI) |
-| Stamp duty (buy) | 0.015% |
+## API Overview (`/api/v1`)
 
-## API Documentation
+With FastAPI running, interactive docs are available at `/docs`, `/redoc`, and `/health`:
 
-With the backend running, visit:
+- **Auth (`/api/v1/auth`):** `/register`, `/login`, refresh/logout endpoints
+- **Data Provenance (`/api/v1/data`):** Ingestion batch metadata inspection (`/batches`) & corporate actions
+- **Market (`/api/v1/market`):** Market summary and index series
+- **Analysis (`/api/v1/analysis`):** Full multi-engine analysis persistence & inspection
+- **Portfolio & Proposals (`/api/v1/portfolios`, `/api/v1/proposals`):** Paper holdings, cash reconciliation, and human approval workflow
+- **Scanner, Risk, Watchlist & Assistant (`/api/v1/scanner`, `/api/v1/risk`, `/api/v1/watchlists`, `/api/v1/assistant`):** Screener, risk reporting, watchlists, and research assistant
+- **Backtesting (`/api/v1/backtests`):** Idempotent chronological simulation execution, status, trades, and equity curves
 
-- **Swagger UI**: [http://localhost:8000/docs](http://localhost:8000/docs)
-- **ReDoc**: [http://localhost:8000/redoc](http://localhost:8000/redoc)
-- **Health Check**: [http://localhost:8000/health](http://localhost:8000/health)
+---
 
-### Key Endpoints
+## Verification & Development Commands
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/api/v1/auth/register` | Create account |
-| POST | `/api/v1/auth/login` | Get JWT tokens |
-| GET | `/api/v1/market/overview` | Market summary |
-| GET | `/api/v1/analysis/{symbol}` | Full stock analysis |
-| GET | `/api/v1/scanner` | Multi-filter stock scanner |
-| GET/POST | `/api/v1/portfolios` | Portfolio management |
-| GET | `/api/v1/proposals` | Pending trade proposals |
-| POST | `/api/v1/proposals/{id}/approve` | Approve a trade |
-| GET | `/api/v1/risk/report` | Portfolio risk report |
-
-## Configuration
-
-All settings are in `.env` (see `.env.example`):
-
-```env
-# Core
-APP_ENV=development
-SECRET_KEY=your-64-char-random-string
-
-# Database
-DATABASE_URL=postgresql+asyncpg://arthnex:arthnex_dev@localhost:5432/arthnex_db
-
-# Trading
-TRADING_MODE=PAPER
-INITIAL_CAPITAL=5000
-
-# Data
-YFINANCE_ENABLED=true
-
-# AI Assistant (optional)
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.1:8b
-```
-
-## Development
+Run all commands from the repository root (`d:\Projects\StockPile`):
 
 ```bash
-# Run tests
-pytest tests/ -v
+# Full backend pytest suite (236 tests covering Phase 0 through Stage 1.4 WS2)
+python -m pytest tests/ -q
 
-# Lint
-ruff check backend/ ml/
+# Focused Stage 1.4 Workstream 2 synthetic causality & factor engine suite (22 tests)
+python -m pytest tests/test_stage14_ws2_research.py -v
 
-# Type check
-mypy backend/
+# Static type checking (97 source files in backend/app)
+mypy --explicit-package-bases backend/app
 
-# Format
-ruff format backend/ ml/
+# Lint checks on active Phase 1 research/ingestion/backtesting paths
+ruff check backend/app/research backend/app/backtesting backend/app/data/ingestion tests/test_stage14_ws2_research.py
+
+# Bytecode check
+python -m compileall -q backend ml tests
+
+# Alembic ORM vs PostgreSQL parity check
+alembic -c backend/alembic.ini check
 ```
 
-## Disclaimer
+*(Note: Full backend test runs execute DB integration suites against `TEST_DATABASE_URL` / `stockpile_test_db` and leave canonical tables empty at `0` rows. Pre-existing Phase 0 modules retain non-blocking Ruff items outside Stages 1.3–1.4; frontend unit tests run via `cd frontend && npm test`.)*
 
-> **This software is for educational and research purposes only.**
->
-> - It does not constitute financial advice
-> - Past performance does not guarantee future results
-> - Always consult a SEBI-registered investment advisor
-> - The developers are not responsible for any financial losses
-> - Paper trading mode is enforced — live trading requires regulatory compliance
+---
 
-## License
+## Key Documentation
 
-MIT
+- [docs/PROJECT_STATE.md](./docs/PROJECT_STATE.md) — Current verified project state, DB parity, and deferred scope
+- [docs/DECISIONS.md](./docs/DECISIONS.md) — Architectural Decision Records (`ADR-001` through `ADR-017`)
+- [docs/PHASE1_ROADMAP.md](./docs/PHASE1_ROADMAP.md) — 8-stage Quantitative Research & Intelligence roadmap
+- [docs/PHASE1_STAGE_1_3_REPORT.md](./docs/PHASE1_STAGE_1_3_REPORT.md) — Consolidated Stage 1.3 backtesting & persistence report
+- [docs/PHASE1_STAGE_1_4_WORKSTREAM_1_REPORT.md](./docs/PHASE1_STAGE_1_4_WORKSTREAM_1_REPORT.md) — Stage 1.4 statistical validation & schema blueprint
+- [docs/PHASE1_STAGE_1_4_WORKSTREAM_2_REPORT.md](./docs/PHASE1_STAGE_1_4_WORKSTREAM_2_REPORT.md) — Stage 1.4 Workstream 2 PIT panel & factor engine report
+
+---
+
+## Disclaimer & License
+
+> **Educational and quantitative research software only.** StockPile does not provide financial or investment advice, does not claim empirical Indian equity profitability on empty or synthetic datasets, and keeps live trading permanently disabled (`TRADING_MODE=PAPER`).
+
+Licensed under the **MIT License**.
