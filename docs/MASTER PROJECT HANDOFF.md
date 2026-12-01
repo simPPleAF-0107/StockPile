@@ -1,1179 +1,219 @@
 # STOCKPILE — MASTER PROJECT HANDOFF
-**Project continuity document | Updated: 30 November 2026**
+**Project Continuity Document | Updated: 2026-12-02 (IST)**
 
-**Purpose:** Transfer the complete technical, architectural, operational, and decision-making context into a new ChatGPT conversation within the StockPile project. Treat this document as the primary continuity reference. Continue from the verified project state; do not restart the project or repeat completed work.
+**Purpose:** Transfer the complete, verified technical, architectural, operational, and decision-making state of StockPile into a new conversation. Treat this document as the authoritative continuity briefing alongside the repository's canonical docs. Continue from the verified project state; do **not** restart the project, weaken quantitative/epistemic gates, alter `TRADING_MODE=PAPER`, or rebuild completed stages without an explicit owner-approved defect or scope authorization.
 
 ---
 
-# 1. PROJECT IDENTITY
+# 1. PROJECT IDENTITY & NON-NEGOTIABLE INVARIANTS
 
 ## 1.1 Product
 
-**Name:** StockPile  
-**Category:** Indian equity investment intelligence and quantitative research platform  
-**Primary market:** NSE and BSE  
-**Currency:** INR  
-**Primary goal:** Build a serious, production-minded investment research platform that provides evidence-backed market intelligence, stock analysis, quantitative research, risk assessment, and portfolio insights.
+- **Name:** **StockPile** *(early scaffolding references to `"ArthNex AI"` remain in a few docstrings, `pyproject.toml`, `frontend/package.json`, `.agents/hooks/pre_tool_guard.py`, and the `/api/v1/assistant/query` stub)*
+- **Category:** Institutional-grade Indian equity (`NSE` / `BSE`) investment intelligence, quantitative research, and human-approved paper trading platform (`INR`)
+- **Primary Goal:** Provide evidence-backed market intelligence, stock analysis, cross-sectional factor research, corporate-action-aware historical data, point-in-time (`PIT`) financial statement analysis, market regime analysis, reproducible backtesting, portfolio/risk intelligence, and a grounded AI research assistant. Paper trading is a supporting validation workflow — StockPile is not merely a paper-trading app.
 
-StockPile is NOT simply a paper-trading application.
+## 1.2 Non-Negotiable Core Invariants
 
-Its primary value is investment intelligence:
-- Stock discovery and market scanning.
-- Technical and fundamental analysis.
-- Valuation and quantitative factor research.
-- Corporate-action-aware historical data.
-- Point-in-time financial statement analysis.
-- Market regime analysis.
-- Backtesting and strategy validation.
-- Portfolio construction and risk intelligence.
-- Explainable, evidence-backed investment suggestions.
-- An AI research assistant grounded in verified StockPile data.
-
-Paper trading is a supporting capability for validating strategies and investment decisions.
-
-## 1.2 Product principles
-
-Every recommendation or analytical result should communicate:
-- What the system concludes.
-- Why it reached that conclusion.
-- Supporting evidence and data provenance.
-- Data freshness and coverage.
-- Confidence and uncertainty.
-- Potential downside and relevant risks.
-- Thesis invalidation conditions.
-- Missing data and methodological limitations.
-
-Never fabricate data, scores, confidence, or historical performance.
+1. **Operating Mode & Capital:** `TRADING_MODE=PAPER` enforced across [config.py](../backend/app/config.py#L94-L102), [paper_trading_service.py](../backend/app/services/paper_trading_service.py#L174-L180), [backtest_service.py](../backend/app/services/backtest_service.py#L585-L586), and [.agents/hooks/pre_tool_guard.py](../.agents/hooks/pre_tool_guard.py). Default initial capital = **`INR 5,000`**. Leverage, short selling, derivatives, and automatic/live execution are prohibited.
+2. **Data & Epistemic Cap (`L1_TECHNICAL` Only):** Both canonical PostgreSQL databases currently hold **`0` domain rows** and `data/` holds **`0` files**. External provider fallback is default-off (`analysis_allow_provider_fallback=False`, `is_external_provider_permitted=False`). All completed backtesting and factor research currently operate strictly at **`L1_TECHNICAL`** on deterministic synthetic fixtures (`is_synthetic=True`, `is_official_feed=False`). **Never** report synthetic results as genuine NSE/BSE empirical alpha (`L2–L4` remain blocked until licensed survivorship-free historical feeds are ingested).
+3. **Human-in-the-Loop Execution:** Only human-created `PENDING` `TradeProposal`s explicitly approved by the owner execute paper orders after `RiskEngine.validate_trade` revalidation, `SELECT ... FOR UPDATE` row locking, and `Idempotency-Key` checks.
+4. **Evidence & Integrity Standards:** Every recommendation or analytical result must communicate conclusion, rationale, supporting evidence/provenance, data freshness/coverage, uncertainty, downside risks, invalidation triggers, and limitations. Never fabricate prices, scores, confidence, or performance; keep missing data distinct from genuine `0`.
 
 ---
 
-# 2. OWNER'S DEVELOPMENT ENVIRONMENT
+# 2. ENVIRONMENT, GIT & DATABASE STATE
 
-## 2.1 Development setup
+## 2.1 Development Setup
 
-- Operating system: Windows.
-- IDE/agent environment: Google Antigravity.
-- Main coding agent: Gemini 4 Hydrogen.
-- Project repository: `D:\Projects\StockPile`
-- Git branch: `main`
-- Last documented HEAD: `403dd87`
-- Laptop: Lenovo LOQ 15ARP9.
-- GPU: NVIDIA RTX 4050.
+- **Host:** Windows (`d:\Projects\StockPile`), Python `3.11.9` in `.venv` (`.\.venv\Scripts\python.exe`), PostgreSQL `18.6`, Node.js / npm / Next.js 15 in `frontend/`.
+- **Docker CLI/Daemon:** Unavailable on this host (Docker builds/compose boots remain unverified locally).
+- **Main coding environment:** Google Antigravity (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `.agents/`).
 
-The user wants to maximize useful implementation output while minimizing AI token consumption.
-
-## 2.2 Backend
-
-- Python 3.11.9 in project `.venv`.
-- FastAPI.
-- Uvicorn.
-- SQLAlchemy 2.x, asynchronous database operations.
-- Alembic.
-- PostgreSQL 18.6.
-- Pydantic v2.
-- pandas and NumPy.
-- scikit-learn and XGBoost for ML research.
-
-Python 3.13 is also available on PATH, but use the project's Python 3.11 virtual environment for existing backend verification.
-
-Typical commands:
+Standard verification commands (run from repository root `d:\Projects\StockPile`):
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/ -q
 .\.venv\Scripts\python.exe -m compileall -q backend ml tests
-.\.venv\Scripts\ruff.exe check <changed-files>
-.\.venv\Scripts\mypy.exe --explicit-package-bases backend/app
+.\.venv\Scripts\python.exe -m mypy --no-incremental --cache-dir="" --explicit-package-bases backend/app ml
+.\.venv\Scripts\python.exe -m ruff check --no-cache <changed-files>
 ```
 
-## 2.3 Frontend
-
-- Node.js v22.13.1.
-- npm 10.9.2.
-- Next.js 15.
-- TypeScript.
-- Tailwind CSS.
-
-Frontend checks:
+Frontend checks (from `frontend/`):
 
 ```powershell
-cd frontend
 npx tsc --noEmit
 npm run lint
 npm test
 npm run build
 ```
 
-## 2.4 Database identity
+## 2.2 Git Branch, Commit Lineage & Working Tree
 
-Two canonical StockPile databases exist:
+- **Branch / Committed HEAD:** `main` @ `4b73978` (`docs(readme): update README.md for StockPile architecture & Stage 1.4 WS2 state`)
+- **Recent History:** `b02b5cb` (Stage 1.2) -> `e507d92` (Stage 1.3 WS3) -> `824e150` (Stage 1.3 WS4–6) -> `1b2a058` (Stage 1.4 WS1) -> `857d038` (Stage 1.4 WS2) -> `4b73978` (README)
+- **CRITICAL — Uncommitted Local Stage 1.4 Workstream 3 Work Currently in Working Tree:**
+  - **Staged (`1`):** `backend/app/backtesting/engine.py`
+  - **Modified Unstaged (`8`):** `backend/app/backtesting/{data_loader.py,strategies.py}`, `backend/app/data/ingestion/batches.py`, `backend/app/research/{__init__.py,factors.py,fundamentals.py,panel.py}`, `tests/test_stage14_ws2_research.py`
+  - **Untracked (`7`):** `backend/app/research/{backtest_adapter.py,regimes.py,splits.py,stats.py}`, `docs/PHASE1_STAGE_1_4_WORKSTREAM_3_REPORT.md`, `tests/test_stage14_ws3_stats_and_l3.py`, plus stray untracked directory `3.11/`
+  - **Status:** Stage 1.4 WS3 passed all tests and independent `quant-researcher` / `qa-security-engineer` `GO` audits, **awaiting owner acceptance & git commit** (alongside syncing stale [PROJECT_STATE.md](./PROJECT_STATE.md), [TODO.md](./TODO.md), and [DECISIONS.md](./DECISIONS.md) once committed).
 
-| Database | Role | Purpose |
-|---|---|---|
-| `stockpile_db` | `stockpile` | Main development database |
-| `stockpile_test_db` | `stockpile` | Migration and automated test database |
+## 2.3 Database Identity & Isolation
 
-PostgreSQL:
-- Host: `localhost`
-- Port: `5432`
-- Service: `postgresql-x64-18`
+| Database | Role | Purpose | Verified Revision / State |
+|---|---|---|---|
+| `stockpile_db` | `stockpile` | Main development database | `33c8a72e4933 (head)` — `30` tables (`29` domain + `alembic_version`), `10` enums, `0` rows |
+| `stockpile_test_db` | `stockpile` | Migration & test database | `33c8a72e4933 (head)` — `30` tables (`29` domain + `alembic_version`), `10` enums, `0` rows |
+| `stockpile` | — | Legacy/original database | Untouched — do not modify |
+| `munchly` | — | Separate project database | Untouched — do not modify |
 
-**Both canonical databases are now at Alembic revision `58e28da1e0db (head)`.**
-
-Other databases:
-- `stockpile` — original database, must remain untouched.
-- `munchly` — separate project database, must remain untouched.
-
-Never request, print, or expose the user's database password. Never include `.env` contents in reports or prompts.
+- **PostgreSQL Host:** `localhost:5432` (`postgresql-x64-18`).
+- **Alembic Chain:** `52711de87331 -> 2503e1eb9769 -> 4adebb6a26ed -> 58e28da1e0db -> 33c8a72e4933 (head)`.
+- **Security Rule:** Never request, print, commit, or expose `.env` contents or database passwords. No destructive DB resets, truncations, or unapproved migrations on `stockpile_db`.
 
 ---
 
 # 3. ANTIGRAVITY PROJECT CONFIGURATION
 
-The repository already contains a comprehensive agent configuration. Do not recreate it.
-
-## 3.1 Root instructions
-
-- `AGENTS.md`
-- `GEMINI.md`
-- `CLAUDE.md`
-
-## 3.2 Permanent rules
-
-`.agents/rules/` contains:
-
-1. `01-engineering-standards.md`
-2. `02-financial-integrity.md`
-3. `03-token-efficiency.md`
-4. `04-security-and-reliability.md`
-
-These rules are authoritative.
-
-## 3.3 Domain skills
-
-Existing on-demand skills cover:
-- Quantitative finance.
-- Indian market data.
-- Technical analysis.
-- Fundamental analysis.
-- ML financial modeling.
-- Backtesting validation.
-- Portfolio risk.
-- Financial UI.
-
-Load only the skills relevant to the current task.
-
-## 3.4 Specialist subagents
-
-| Agent | Responsibility |
-|---|---|
-| `quant-researcher` | Financial methodology, factors, formulas |
-| `ml-engineer` | Features, training, leakage and validation |
-| `backend-architect` | Backend architecture, APIs, persistence |
-| `qa-security-engineer` | Independent read-only QA, tests and security |
-
-The QA agent must remain read-only. It must not modify implementation files.
-
-## 3.5 Hooks and MCP
-
-Existing hooks:
-- PreToolUse checks block LIVE trading and catastrophic commands.
-- PostToolUse checks Python syntax, Ruff, JSON, secrets, and targeted tests.
-
-MCP configuration placeholders exist for Context7, PostgreSQL, GitHub, Playwright, and Sequential Thinking. They are disabled by default.
-
-Do not spend tokens rebuilding the agent environment.
+The repository already maintains lean, structured agent governance (do **not** rebuild it):
+- **Root Pointers:** [AGENTS.md](../AGENTS.md), [GEMINI.md](../GEMINI.md), [CLAUDE.md](../CLAUDE.md)
+- **Permanent Rules (`.agents/rules/`):** `01-engineering-standards.md`, `02-financial-integrity.md`, `03-token-efficiency.md`, `04-security-and-reliability.md`
+- **On-Demand Domain Skills (`.agents/skills/`):** `quantitative-finance`, `indian-market-data`, `technical-analysis`, `fundamental-analysis`, `ml-financial-modeling`, `backtesting-validation`, `portfolio-risk`, `financial-ui`, `financial-data-validation`, `indian-securities-compliance`, `integration-debugging` (load progressively only when entering a domain)
+- **Specialist Subagents:** `quant-researcher`, `ml-engineer`, `backend-architect`, `qa-security-engineer` (`qa-security-engineer` remains strictly read-only)
+- **Hooks & MCP:** `.agents/hooks/pre_tool_guard.py` / post-tool checks protect against live-mode edits and catastrophic actions; `.agents/mcp_config.json` contains disabled template entries.
 
 ---
 
-# 4. NON-NEGOTIABLE FINANCIAL AND ENGINEERING RULES
+# 4. NON-NEGOTIABLE FINANCIAL & ENGINEERING RULES
 
-These rules apply to every future stage.
-
-## 4.1 Trading restrictions
-
-- `TRADING_MODE=PAPER`.
-- Initial capital: INR 5,000.
-- Live trading is prohibited.
-- Leverage is disabled.
-- Short selling is disabled.
-- Derivatives are disabled.
-- No real broker execution.
-
-## 4.2 Risk defaults
-
-| Risk parameter | Default |
-|---|---:|
-| Maximum risk per position | 0.5% |
-| Maximum single-stock allocation | 20% |
-| Maximum sector allocation | 35% |
-| Maximum drawdown | 5% |
-| Minimum cash reserve | 10% |
-| Maximum data age | 2 trading days |
-| Minimum average daily volume | 10,000 |
-
-Preserve existing `RiskEngine` semantics and INR-unit handling. Do not weaken fail-closed risk gates.
-
-## 4.3 Data-provider policy
-
-No production data provider has been selected.
-
-External market-data integrations remain disabled. Do not introduce Yahoo Finance, broker APIs, scraping, or other external feeds without explicit approval and a separate data-provider decision.
-
-Available offline providers:
-- `SyntheticResearchProvider`
-- `LocalCSVDataProvider`
-
-Synthetic and local-unverified data must remain explicitly labelled. Synthetic data may validate calculation invariants, but it must never be represented as actual market performance.
-
-Production use requires verified source data, appropriate licensing, and provenance.
-
-## 4.4 Point-in-time correctness
-
-No look-ahead bias.
-
-At a historical evaluation date, use only information available at that time:
-- Prices.
-- Corporate actions.
-- Fundamental filings.
-- Market capitalization and shares outstanding.
-- Index membership.
-- Features and market regimes.
-- Portfolio positions and cash.
-
-Do not use current constituents to reconstruct historical universes.
-
-Do not use current share counts to fabricate historical market capitalization.
-
-Do not use restated financial statements before their actual publication availability.
-
-Do not use future corporate actions in historical calculations.
-
-## 4.5 Financial arithmetic
-
-- Use `Decimal` for money, prices, quantities, fees, and accounting calculations wherever the existing financial contracts require it.
-- Preserve existing rounding conventions.
-- Do not introduce binary floating-point accounting.
-- Keep missing evidence distinct from genuine zero values.
-- Never replace missing data with neutral scores without an explicit, justified methodology.
-- Preserve provenance and timestamps.
-
-## 4.6 Engineering discipline
-
-- No destructive database operations without explicit approval.
-- No resetting, truncating, or recreating existing databases.
-- No unapproved migrations on the main database.
-- Never commit `.env`.
-- Never expose credentials.
-- No unrelated refactoring.
-- No unapproved dependency upgrades.
-- Use bounded implementation tasks.
-- Run tests and independent QA at meaningful milestones.
+1. **Risk Engine Defaults (`RiskEngine`):** Max risk per position `0.5%`, max single-stock allocation `20%`, max sector allocation `35%`, max drawdown `5%`, min cash reserve `10%`, max data age `2` trading days, min `ADV_20` `10,000` shares. Never weaken fail-closed gates.
+2. **Data Provenance & Provider Boundary:** No production NSE/BSE vendor is selected or licensed yet. Keep `analysis_allow_provider_fallback=False` and `is_external_provider_permitted=False`. Offline providers (`SyntheticResearchProvider`, `LocalCSVDataProvider`) must stay explicitly tagged (`provenance_tier`, `is_synthetic`, `is_official_feed`).
+3. **Point-in-Time (`PIT`) Discipline:** Zero look-ahead bias across prices, corporate actions, fundamental filings (`published_at` + `<15:30 IST` cutoff via `IndianMarketCalendar.next_trading_day`), market cap / share counts, index membership (`[effective_from, effective_to)`), regimes, and portfolio state. Never backfill current index constituents, share counts, or future restatements.
+4. **Financial Arithmetic:** Use `Decimal` (`FEE_QUANT=0.000001`, `PRICE_QUANT=0.0001`, `CASH_QUANT=0.01`, `ROUND_HALF_UP`) for accounting, fees, prices, and ledger entries; vectorized simple returns (`NumPy`/`Pandas`) for cross-sectional research panels; never convert missing data into `0` or neutral `50` without documented methodology.
 
 ---
 
-# 5. PROJECT ARCHITECTURE AND COMPLETED CAPABILITIES
+# 5. COMPLETED & VERIFIED ARCHITECTURE (`ADR-001` TO `ADR-017`)
 
-## 5.1 Backend structure
+Do **not** reopen or redesign these completed foundations unless addressing a specific verified defect:
 
-Important areas include:
+## 5.1 Repository Map
 
-```text
-backend/
-  app/
-    api/
-    core/
-    database/
-      models/
-    data/
-      providers/
-      ingestion/
-      normalization/
-      validation/
-    engines/
-      fundamental/
-      technical/
-      quant/
-      risk/
-      scoring/
-      prediction/
-    services/
-    portfolio/
-    backtesting/
-  migrations/
-    versions/
-```
+- `backend/app/` — `api/` (`auth`, `analysis`, `market`, `portfolio`, `proposals`, `backtests`, `data`, `endpoints`), `core/` (`security`, `market_calendar`), `database/models/`, `data/` (`providers`, `ingestion`, `normalization`, `validation`), `engines/` (`contracts`, `fundamental`, `technical`, `quant`, `risk`, `scoring`, `sentiment`, `prediction` stub), `services/` (`analysis`, `paper_trading`, `backtest`), `portfolio/`, `backtesting/`, `research/` (Stage 1.4), plus empty stubs (`ai/`, `scheduler/`, `trading/`, `engines/prediction/`, `database/repositories/`).
+- `frontend/` — Next.js 15, TypeScript, Tailwind CSS dark terminal UI (`app/`, `components/`, `lib/proxy.ts`, `services/api.ts`, `types/`, `tests/`).
+- `ml/` — `features/feature_builder.py`, `training/trainer.py`, empty `artifacts/`.
+- `tests/` — Pytest suites covering Phases 0–1.
 
-Other important directories:
+## 5.2 Phase 0 (`Stages 0.1–0.7` — Complete & QA-Approved)
 
-```text
-frontend/
-ml/
-tests/
-docs/
-.agents/
-```
+- **Stage 0.1–0.2 (`52711de87331`):** Baseline setup, initial `24`-table ORM/schema, ISO 6166 ISIN and provenance/OHLCV validation (`ADR-010`).
+- **Stage 0.3 (`ADR-011`):** Corrected fundamental missing-evidence semantics, `piotroski_f_score_detailed` (distinguishing `0/9` from missing criteria), Altman Z'' (excluding Financial Services & proxy fabrication), Supertrend/RSI/Ichimoku/TechnicalScorer, factor coverage renormalization, `RiskEngine` alignment & hard gates, and purged/val-calibrated ML validation (`ml/`).
+- **Stage 0.4 (`ADR-008`):** Canonical Pydantic `AnalysisResult`, DB-first `AnalysisService`, atomic `stock_analyses` persistence, and `/api/v1/analysis/*`.
+- **Stage 0.5 (`2503e1eb9769`, `ADR-012`):** Default-off external provider boundary (`analysis_allow_provider_fallback=False`), Decimal `PaperTradingService` (`FOR UPDATE`, `Idempotency-Key`, live DB/ADV/IST risk revalidation, commit-before-HTTP audits), DB scanner & portfolio/risk endpoints.
+- **Stage 0.6 (`ADR-013`):** Argon2id password hashing (`bcrypt` legacy check + login rehash), HS256 JWT + `HttpOnly; SameSite=Lax` refresh cookies, in-memory `accessToken`, and all 7 frontend pages wired to backend APIs.
+- **Stage 0.7 (`ADR-014`):** Runtime SSRF-hardened Next.js App Router proxy (`/api/[...path]/route.ts`, `skipTrailingSlashRedirect: true`), JWT `jti` (`uuid4()`), Chromium E2E acceptance, concurrent `[200, 409]` approvals, IDOR `404` isolation, and zero-leak DB verification.
 
-## 5.2 Phase 0 — Stabilisation and End-to-End Reliability
+## 5.3 Phase 1 (`Stages 1.1–1.4 WS3`)
 
-**Status: COMPLETE, independently QA-approved.**
-
-### Stage 0.1 — Baseline and environment
-
-- Repository and environment audit.
-- Python and frontend environment setup.
-- PostgreSQL preparation.
-- Dependency verification.
-
-### Stage 0.2 — Database and ingestion integrity
-
-Migration:
-
-`52711de87331`
-
-- Initial ORM and database schema.
-- 24 domain tables.
-- Seven PostgreSQL enums.
-- Ingestion loader and validator alignment.
-
-### Stage 0.3 — Financial engine, risk, and ML correctness
-
-Corrected:
-- Fundamental missing-evidence semantics.
-- Piotroski F-score and Altman Z'' calculations.
-- Technical indicators and scoring.
-- Quantitative factor calculations.
-- Composite scoring.
-- Risk engine alignment and hard gates.
-- ML temporal leakage and validation methodology.
-
-ML validation includes chronological splits, purged validation, and separate diagnostic versus production sample gates.
-
-### Stage 0.4 — Canonical analysis contract
-
-ADR-008.
-
-- Pydantic `AnalysisResult`.
-- Analysis adapters.
-- DB-first analysis service.
-- Analysis persistence and retrieval.
-- Technical and fundamental API integration.
-
-### Stage 0.5 — Paper trading and provider boundaries
-
-Migration:
-
-`2503e1eb9769`
-
-- Default-off external provider boundary.
-- Decimal accounting.
-- Transactional paper execution.
-- Row locking and idempotency.
-- Portfolio, orders, trades and risk endpoints.
-- Database-backed scanner.
-
-### Stage 0.6 — Authentication and frontend integration
-
-ADR-013.
-
-- Argon2id password hashing.
-- Legacy bcrypt verification and rehash.
-- HttpOnly refresh cookies.
-- Memory-only access tokens.
-- Typed frontend API client.
-- All seven main frontend screens wired to backend services.
-- Evidence and missing-data presentation.
-
-### Stage 0.7 — End-to-end acceptance
-
-ADR-014.
-
-- Live Uvicorn and Next.js runtime verification.
-- Chromium workflows.
-- Concurrent approval tests.
-- Risk vetoes.
-- IDOR isolation.
-- Paper ledger reconciliation.
-- Database zero-leak verification.
-
-Reported final result: 147 backend tests and eight frontend tests passed.
-
-Phase 0 is closed. Do not reopen completed work without a concrete defect or regression.
+- **Stage 1.1 (`4adebb6a26ed`, `ADR-015`):** Survivorship-aware `Instrument` (`ListingStatus`, `listed_date`, `delisted_date`), non-overlapping `[effective_from, effective_to)` PostgreSQL `btree_gist` `ExcludeConstraint` on `index_constituents`, SHA-256 `ingestion_batches` idempotency, `LocalCSVDataProvider` & `SyntheticResearchProvider`, `GET /api/v1/data/batches`.
+- **Stage 1.2 / 1.2.1 (`58e28da1e0db`, `ADR-016`):** `CorporateAction` (`SPLIT`, `BONUS`, `DIVIDEND`, `RIGHTS`, `MERGER`, `SYMBOL_CHANGE`), `MarketCapHistory`, revision-tracked `Fundamental` (`filing_revision`, `is_consolidated`, `is_restated`, `published_at >= period_end_date`), causal backward OHLCV adjuster (`adjust_ohlcv_as_of`), PIT `<15:30 IST` selection, provenance-conflict guards (`assert_matching_provenance`), PIT quant-universe warning propagation, and `GET /api/v1/data/corporate-actions/{symbol}`.
+- **Stage 1.3 (`33c8a72e4933`, `ADR-017`, [PHASE1_STAGE_1_3_REPORT.md](./PHASE1_STAGE_1_3_REPORT.md)):** Chronological next-open (`t -> t+1`) `BacktestEngine`, `CostSchedule` (`india_delivery_configurable_v1` & `stage05_paper_v1`, explicitly `is_verified_exchange_tariff=False`), slippage, FIFO lots (`BacktestTrade`), `T+1` `settled_cash`/`unsettled_cash`, pre-split dividend receivables (`DividendReceivable`), fail-closed `RIGHTS`/`MERGER`/unresolved delisting gates, reconciled `BacktestMetrics`, `BacktestRun` & `BacktestEquityPoint` persistence, IDOR/idempotent `/api/v1/backtests/*` (`7` routes), and live Uvicorn + PostgreSQL E2E acceptance (`stockpile_db` migrated cleanly post-backup).
+- **Stage 1.4 (`L1_TECHNICAL` Synthetic Validation Only):**
+  - **WS1 (`1b2a058`, [PHASE1_STAGE_1_4_WORKSTREAM_1_REPORT.md](./PHASE1_STAGE_1_4_WORKSTREAM_1_REPORT.md)):** Master research methodology, statistical estimator, data feasibility, and PostgreSQL schema specification.
+  - **WS2 (`857d038`, [PHASE1_STAGE_1_4_WORKSTREAM_2_REPORT.md](./PHASE1_STAGE_1_4_WORKSTREAM_2_REPORT.md)):** Hardened batch secret scrubbing & INR-unit checks (`batches.py`, `fundamental_loader.py`), bounded `load_research_dataset_bundle_from_db`, immutable `22`-field `FactorSpec` & `21`-spec `FactorRegistry` (`5` Tier-A primaries), 7-code missingness precedence (`4->5->6->7->1->2->3`), causal clean-slice adjuster (`_CausalCleanSliceCache`), SEBI LODR single-track PIT TTM (`fundamentals.py`), dual forward-return/delisting-stress engine (`forward_returns.py`), `PITPanelBuilder` (`panel.py`), and `N=36, T=1,008` L1 synthetic fixture (`tests/fixtures/stage14_synthetic_fixture.py`).
+  - **WS3 (Complete Locally — Uncommitted, [PHASE1_STAGE_1_4_WORKSTREAM_3_REPORT.md](./PHASE1_STAGE_1_4_WORKSTREAM_3_REPORT.md)):** Remediated all 5 Low + 3 Info WS2 items; pure-NumPy PSD `1/T` Bartlett HAC (`q` bandwidth, 4-scenario MC Type-I calibration), non-overlapping IC/ICIR (`sqrt(252/h)`), `p_cons`, JT `K`-tranches, Tier A Holm-Bonferroni & Tier B BY + `TrialCounterLedger`, periodic DSR (`stats.py`); causal regime-dummy HAC OLS (`regimes.py`); Track A/B purged/embargoed `HoldoutLockRegistry` (`splits.py`); `FactorQuintileStrategy` + dual `L3a` (`INR 10L`, `EqualWeight`) / `L3b` (`INR 5,000`, `RiskEngine`, DP stress) adapter (`backtest_adapter.py`, `strategies.py`); unified `_load_dataset_core` `<= 500` instrument bound (`data_loader.py`); and `_CausalBacktestAdjustmentCache` (`5.77x` per-call speedup, bit-identical Stage 1.3 output). Independent `quant-researcher` and `qa-security-engineer` both issued **`GO`**.
 
 ---
 
-# 6. PHASE 1 — QUANTITATIVE RESEARCH AND INTELLIGENCE
+# 6. VERIFICATION BASELINE (LATEST OBSERVED RESULTS)
 
-The roadmap is:
-
-`docs/PHASE1_ROADMAP.md`
-
-Phase 1 has eight planned stages.
-
-## 6.1 Stage 1.1 — Historical market data and survivorship-aware universe
-
-**Status: COMPLETE and independently approved.**
-
-Migration:
-
-`4adebb6a26ed_stage11_historical_data_and_universe.py`
-
-Implemented:
-- Historical listing lifecycle.
-- `ListingStatus`.
-- Listing and delisting dates.
-- Survivorship-aware eligibility.
-- `IndexConstituent` effective intervals.
-- PostgreSQL GiST exclusion constraint.
-- Exact Decimal market data.
-- OHLCV database constraints.
-- `IngestionBatch`.
-- SHA-256 deterministic batch identity.
-- Offline synthetic and local CSV providers.
-- Authenticated ingestion batch API.
-
-ADR-015.
-
-## 6.2 Stage 1.2 — Corporate actions and point-in-time fundamentals
-
-**Status: COMPLETE and independently approved.**
-
-Migration:
-
-`58e28da1e0db_stage12_corporate_actions_and_.py`
-
-Implemented:
-
-### Corporate actions
-
-Supported event types:
-- `SPLIT`
-- `BONUS`
-- `DIVIDEND`
-- `RIGHTS`
-- `MERGER`
-- `SYMBOL_CHANGE`
-
-ORM:
-- `CorporateAction`
-- `CorporateActionType`
-
-### Backward adjustment
-
-The adjustment engine uses:
-
-\[
-F_t(\tau)=\prod_{\tau < e_a \leq t}\frac{1}{R_a}
-\]
-
-Implemented:
-- Exact Decimal arithmetic.
-- Raw OHLCV preservation.
-- Backward split/bonus adjustment.
-- Inverse volume adjustment.
-- Adjusted turnover invariance.
-- Separate `split_bonus_only` and `total_return` modes.
-- Cash dividend payout computation separate from price adjustment.
-- Fail-closed handling of unsupported `RIGHTS` and `MERGER` events.
-
-### Market capitalization
-
-Added `MarketCapHistory` and historical share-count tracking.
-
-- Decimal INR market capitalization.
-- No forward share-count backfill.
-- Explicit provenance.
-
-### Fundamental filing lineage
-
-Extended `Fundamental` with:
-- `filing_revision`
-- `is_consolidated`
-- `is_restated`
-- `is_synthetic`
-- `published_at`
-- `retrieved_at`
-- Additional balance-sheet and cash-flow fields.
-
-Added non-overwriting filing revisions and unique index semantics for annual and quarterly filing identities.
-
-Point-in-time publication handling:
-- 15:30 IST cutoff.
-- Next-session availability for post-market and non-trading-day filings.
-- Standalone and consolidated filings kept separate.
-- Missing publication timestamps excluded by default.
-- Synthetic filings excluded by default.
-- Genuine zero remains distinct from missing.
-
-ADR-016.
-
-## 6.3 Stage 1.2.1 — Final defensive hardening
-
-**Status: COMPLETE, verified and independently QA-approved.**
-
-This stage resolved the three outstanding LOW findings from Stage 1.2.
-
-### Fix 1: Adjustment input validation
-
-`backend/app/data/normalization/adjuster.py`
-
-- Reject duplicate/conflicting actions.
-- Reject mixed-symbol and inconsistent identity batches.
-- Check action identity against the price series.
-- Validate all actions before factor computation.
-- Preserve valid single-instrument inputs.
-
-### Fix 2: Provenance consistency
-
-Files:
-- `corporate_actions.py`
-- `market_cap.py`
-
-Added `assert_matching_provenance`.
-
-Identical numeric/date payloads with conflicting synthetic, local-unverified, or official-feed provenance now raise a provenance conflict instead of silently skipping ingestion.
-
-### Fix 3: PIT warning propagation
-
-`backend/app/services/analysis_service.py`
-
-Added `_load_db_quant_universe_with_warnings`.
-
-Propagates relevant warnings through:
-- `AnalysisBundle.warnings`.
-- Response warning fields.
-- Persisted analysis evidence.
-
-Preserves default exclusions and quantitative score calculations.
-
-### Regression tests
-
-Added three test methods under:
-
-`tests/test_stage12_corporate_actions_and_fundamentals.py`
-
-### Documentation
-
-Created:
-
-`docs/PHASE1_STAGE_1_2_1_REPORT.md`
-
-Updated:
-- `docs/PHASE1_STAGE_1_2_REPORT.md`
-- `docs/PROJECT_STATE.md`
-- `docs/TODO.md`
-
-Reviewed `docs/DECISIONS.md`; ADR-016 remains sufficient, so no new ADR was necessary.
+- **Last Full Backend Pytest Run (recorded in [PHASE1_STAGE_1_4_WORKSTREAM_3_REPORT.md](./PHASE1_STAGE_1_4_WORKSTREAM_3_REPORT.md), post-WS3 final edit):**
+  - `.\.venv\Scripts\python.exe -m pytest tests/ -q` -> **`248 passed in 482.43s`** (`0` failed, `0` skipped — covering `41` Stage 1.3, `23` Stage 1.4 WS2 pytest items [`21` test functions], `11` Stage 1.4 WS3, and `173` Phase 0–1.2.1 tests).
+  - Independent `quant-researcher` and `qa-security-engineer` both returned **`GO`** (`0 Critical / 0 High / 0 Medium`).
+  - *(Note: `pytest` was not re-run during the 2026-12-02 read-only audit because DB integration tests write to `stockpile_test_db`.)*
+- **Read-Only Checks Verified Directly on 2026-12-02:**
+  - `.\.venv\Scripts\python.exe -m mypy --no-incremental --cache-dir="" --explicit-package-bases backend/app ml` -> **`Success: no issues found in 106 source files`** (with 2 existing untyped-body notes at [registry.py#L27-L28](../backend/app/data/providers/registry.py#L27-L28)).
+  - `.\.venv\Scripts\python.exe -m ruff check --no-cache --statistics backend ml tests` -> **`64` pre-existing Phase 0 lint items** (`41 F401`, `12 I001`, `10 UP007`, `1 UP017`; exit `1`). Stage 1.3 & Stage 1.4 modules have `0` Ruff errors.
+  - `frontend`: `npx tsc --noEmit` -> exit `0`; `npm run lint` (`next lint`) -> `✔ No ESLint warnings or errors` (`frontend/.eslintrc.json` uses legacy extends config alongside `eslint` `^9.17.0` in `package.json`).
+  - PostgreSQL `SET TRANSACTION READ ONLY` across `stockpile_db` and `stockpile_test_db`: both at **`33c8a72e4933`**, **`30` total tables (`29` domain tables + `alembic_version`)**, **`10` enums**, **`0` domain rows (`non_empty={}`)**.
+  - Local artifact checks: `data/` has `0` files; `ml/artifacts/` has `0` files.
 
 ---
 
-# 7. CURRENT VERIFIED DATABASE STATE
+# 7. COMPLETE AUDIT FINDINGS (VERIFIED GAPS, BUGS & TECH DEBT)
 
-**Both StockPile databases are at `58e28da1e0db (head)`.**
+## A. Empty Stubs & Unwired Modules
+- `backend/app/{ai,scheduler,trading,engines/prediction,database/repositories}/__init__.py` — 1-line stubs (`0` runtime logic).
+- `POST /api/v1/assistant/query` ([endpoints.py#L552-L589](../backend/app/api/endpoints.py#L552-L589)) — hardcoded keyword `if/elif` returning `"ArthNex AI"` canned text (`ollama_base_url`/`ollama_model` in [config.py#L81-L82](../backend/app/config.py#L81-L82) are unused).
+- `NSEDataProvider` ([nse.py#L27-L85](../backend/app/data/providers/nse.py#L27-L85)) — price/index/search methods return empty DataFrames/lists (`# TODO`), yet `get_provider_info()` sets `is_official_feed=True`; `ProviderRegistry.get_primary()` ([registry.py#L49-L51](../backend/app/data/providers/registry.py#L49-L51)) hardcodes `"yahoo"` ignoring priority.
+- `SentimentAnalyzer` ([sentiment/engine.py](../backend/app/engines/sentiment/engine.py)) — pure keyword bag (no negation awareness; `use_finbert` / `_finbert_model` are unused); `news_events` table has readers in `analysis_service.py` (`0` writers).
+- `ml/` (`feature_builder.py`, `trainer.py`) — `0` saved files in `ml/artifacts/`, `0` SHAP calls, `0` imports from `backend/app/` ([analysis_service.py#L989](../backend/app/services/analysis_service.py#L989) passes `ml_score=None`); plus **4 PIT/purge defects logged for Stage 1.6** in [feature_builder.py](../ml/features/feature_builder.py):
+  1. `_effective_ist_trading_date` ([L22-L28](../ml/features/feature_builder.py#L22-L28)) shifts post-15:30 IST by `+1` calendar day instead of trading day.
+  2. `build_price_features` ([L54-L62](../ml/features/feature_builder.py#L54-L62)) writes log returns into `return_252d`/`return_20d`.
+  3. `build_point_in_time_fundamental_features` ([L234-L286](../ml/features/feature_builder.py#L234-L286)) falls back to `period_end_date + 45d` and calls `merge_asof` without checking `period_end_date` monotonicity across restatements.
+  4. `DatasetBuilder.chronological_split` ([L449-L473](../ml/features/feature_builder.py#L449-L473)) defaults `purge_window=20` with no `horizon` assertion.
+- `technical_signals`, `ml_predictions`, `model_registry` ORM tables have `0` callers in `backend/app/`; `portfolio_snapshots` has `0` writers (so `PaperTradingService` peak drawdown falls back to `initial_capital`).
 
-## 7.1 Main database
-
-`stockpile_db`
-
-Migration:
-
-`4adebb6a26ed -> 58e28da1e0db`
-
-Before migration:
-- Target identity verified.
-- Fresh backup created and validated.
-- No reset, truncation, recreation, or downgrade.
-
-Backup:
-
-```text
-C:\Users\lenovo\.gemini\antigravity\brain\6df8a704-a826-4242-8fac-9193394316ca\scratch\stockpile_db_4adebb6a26ed.dump
-```
-
-- 92,360 bytes.
-- PGDMP archive.
-- 241 TOC entries verified using `pg_restore --list`.
-
-After migration:
-- 29 total tables.
-- 28 domain tables.
-- Nine PostgreSQL enum types.
-- Stage 1.2 unique indexes and CHECK constraints verified.
-- Zero domain rows, matching the prior empty state.
-- `alembic current = 58e28da1e0db (head)`.
-- `alembic check` clean.
-
-## 7.2 Test database
-
-`stockpile_test_db`
-
-- 29 total tables.
-- 28 domain tables.
-- `58e28da1e0db (head)`.
-- Alembic check clean.
-- Zero leaked domain rows.
-
-## 7.3 Isolation
-
-The original `stockpile` and `munchly` databases remain untouched.
-
-Do not modify them.
+## B. Security, Performance & Infrastructure Defects Requiring Remediation
+1. **Backtest Execution & Universe Guard (`HIGH`):** `POST /api/v1/backtests/` ([backtest_service.py#L685-L688](../backend/app/services/backtest_service.py#L685-L688)) runs `BacktestEngine` synchronously inside the HTTP request via `asyncio.to_thread`. *(Note: on committed `4b73978`, `load_historical_dataset_from_db` lacked the `<= 500` instrument guard on `all_eligible`/`index_constituents`; uncommitted WS3 `data_loader.py` unifies `_load_dataset_core` to enforce `MAX_UNIVERSE_INSTRUMENTS = 500` across both loaders.)*
+2. **Production Config Validation Gap (`HIGH`):** [config.py#L37-L38](../backend/app/config.py#L37-L38) has no validator rejecting default `secret_key` (`"change-me-to-a-random-64-char-string"`) or `debug=True` when `app_env == Environment.PRODUCTION`; CORS in [main.py#L70-L79](../backend/app/main.py#L70-L79) is hardcoded to localhost.
+3. **Broken Compose Frontend Container & Missing CI (`HIGH`):** [docker-compose.yml#L54-L71](../docker-compose.yml#L54-L71) mounts `./frontend:/app` and runs `npm run dev` on top of [frontend/Dockerfile](../frontend/Dockerfile)'s production standalone `runner` stage (`NODE_ENV=production`, `USER nextjs`). No `.github/` CI workflow exists; `redis` in `docker-compose.yml` has `0` runtime callers in `backend/app`.
+4. **Auth & Query Debt (`MEDIUM`):** Stateless `POST /auth/logout` only clears cookies without revoking JWT `jti`s; `/auth/*` lacks rate limiting; `/scanner/run` ([endpoints.py#L95-L106](../backend/app/api/endpoints.py#L95-L106)) loads all `stock_analyses` rows into Python; `/portfolios/*` ([portfolio.py#L38-L49](../backend/app/api/portfolio.py#L38-L49)), `/risk/portfolio/{id}` ([endpoints.py#L281-L288](../backend/app/api/endpoints.py#L281-L288)), and `PaperTradingService` ([paper_trading_service.py#L577-L589](../backend/app/services/paper_trading_service.py#L577-L589)) execute per-holding N+1 `MarketPrice` queries.
+5. **Live Paper Trading vs Backtest Divergence (`MEDIUM`):** `PaperTradingService` uses weighted-average `Holding.cost_basis` (not FIFO), `T+0` instant settlement at DB `close`, and no corporate-action replay on open live holdings (`IndianTradingCosts` itself defaults `flat_brokerage=20.0`, though `PaperBroker` and `PaperTradingService` pass `flat_brokerage=0.0`).
+6. **Frontend Missing Pages & Duplicate Calls (`MEDIUM`):** `Sidebar.tsx` exposes `7` routes (`/`, `/market-scanner`, `/stock-analysis`, `/portfolio`, `/risk-centre`, `/approvals`, `/assistant`) with **no UI** for `/api/v1/backtests/*` (`7` routes), `/api/v1/watchlists/*` (`3` routes; missing `DELETE`/list-items), or `/api/v1/data/*` (`2` routes). `frontend/app/stock-analysis/page.tsx` ([L124-L129](../frontend/app/stock-analysis/page.tsx#L124-L129)) triggers `/analysis/{sym}`, `/technical`, and `/fundamental` concurrently; `recharts` (`^2.15.0`) in `frontend/package.json` is unused (`PriceChart.tsx` renders candlesticks only).
+7. **Minor / Housekeeping (`LOW`):** `TechnicalSignal` & `PortfolioSnapshot` annotate `Numeric` columns as `float`; `backtest_equity_points` ([backtest.py#L337-L338](../backend/app/database/models/backtest.py#L337-L338)) retains `ix_backtest_equity_points_run_date` alongside `uq_backtest_equity_points_run_date`; `33c8a72e4933` `downgrade()` drops Stage 1.3 structures and truncates `charges` precision (`13` `NOT NULL` columns added without `server_default`); [panel.py#L277-L284](../backend/app/research/panel.py#L277-L284) `_CausalCleanSliceCache` has non-blocking `n_cur == 0` empty-before-action metadata edge logged in WS3 report; `64` Phase 0 Ruff findings; ESLint v9 flat config migration pending (`next lint` deprecation notice).
 
 ---
 
-# 8. FINAL STAGE 1.2.1 VERIFICATION
+# 8. ROADMAP & AUTHORIZED EXECUTION SEQUENCE
 
-The latest reported verification:
+Do **not** begin implementation or commits without explicit owner authorization:
 
-| Check | Result |
-|---|---|
-| Stage 1.2/1.2.1 targeted tests | 14 passed |
-| Full backend suite | 173 passed |
-| QA backend re-run | 173 passed |
-| Ruff on changed files | All checks passed |
-| Mypy on changed backend modules | No issues in 4 files |
-| Full backend mypy | No issues in 80 files |
-| Compileall | Passed |
-| `stockpile_db` migration | Verified |
-| `stockpile_test_db` migration | Verified |
-| Alembic schema drift | None |
-| Independent QA | APPROVED |
-
-Independent QA verified:
-- Zero Critical findings.
-- Zero High findings.
-- Zero Medium findings.
-- PAPER mode.
-- INR 5,000 initial capital.
-- External provider fallback disabled.
-- Live trading restrictions intact.
-- Backtesting implementation still placeholder-only.
-
-## Remaining LOW observations
-
-1. `adjuster.py`: `_df_cell_clean` / `_norm_optional_str` handles Python float NaN, but may not correctly normalize `pd.NA` from pandas nullable extension dtypes.
-2. `analysis_service.py`: On the fewer-than-two-instruments early return, excluded-legacy-peer warnings are forwarded, but non-standard `other_warnings` may be omitted.
-
-These are documented in the Stage 1.2.1 report. They do not currently block Stage 1.3.
-
-## Remaining INFO observations
-
-- `yfinance_enabled=True` exists in `.env`/config, but external fallback remains disabled and the provider permission gate remains false.
-- Existing backtesting package/API placeholders predate Stage 1.3.
-- Two existing mypy annotation-unchecked notes in `registry.py`.
-- A pytest-asyncio loop-scope deprecation warning.
-- 65 pre-existing Ruff findings in untouched Phase 0 files.
-- Docker CLI/daemon unavailable on this Windows machine, so Docker build/boot is unverified.
-
-Do not expand Stage 1.3 into unrelated cleanup of these items.
-
----
-
-# 9. AUTHORIZED NEXT WORK — PHASE 1 STAGE 1.3
-
-**Stage 1.3 is now authorized.**
-
-Name:
-
-**Chronological Next-Open Backtesting Engine & Indian Trading-Cost Simulation**
-
-The next task is to build a trustworthy, reproducible historical backtesting engine on top of the completed Stages 1.1, 1.2 and 1.2.1.
-
-The implementation must be research-grade rather than a superficial simulation.
-
-## 9.1 Main objectives
-
-1. Chronological next-open execution.
-2. Indian equity trading costs and slippage.
-3. Corporate-action-aware position and cash replay.
-4. User-owned backtest persistence.
-5. Unified existing RiskEngine metrics.
-6. Reproducible and auditable results.
-7. Strict no-look-ahead validation.
-
-## 9.2 Suggested module boundaries
-
-The roadmap identifies:
-
-`backend/app/backtesting/`
-
-Inspect the existing placeholder modules before deciding the final design. Do not overwrite existing work without reviewing it.
-
-Potential components:
-
-- Backtest configuration and request contracts.
-- Historical data loader.
-- Point-in-time universe resolver.
-- Strategy interface.
-- Signal generation interface.
-- Chronological event loop.
-- Next-open execution simulator.
-- Trading-cost calculator.
-- Slippage model.
-- Corporate-action event processor.
-- Portfolio and cash ledger.
-- Backtest metrics.
-- Persistence service.
-- API routes and schemas.
-- Regression and acceptance tests.
-
-The exact module layout must be derived from the current repository, not invented in advance.
-
-## 9.3 Execution timing
-
-The engine must separate signal time from execution time.
-
-A signal generated using information available at session \(t\)'s close must not execute at that same close.
-
-The default model should be:
-
-- Evaluate information available at session \(t\).
-- Generate the signal after the relevant information cutoff.
-- Execute at the next eligible trading session's open, \(t+1\).
-- Apply execution costs and slippage.
-- Update cash, holdings, and ledger.
-- Revalue the portfolio using only valid market observations.
-
-Missing next-session data must not silently become a same-day fill or a fabricated price.
-
-Explicitly document how the engine treats:
-- Market holidays.
-- Suspensions.
-- Delistings.
-- Trading halts and price limits.
-- Missing OHLCV.
-- Insufficient liquidity.
-- Corporate actions between signal and execution.
-- Unfilled orders.
-- Partial fills, if supported.
-
-## 9.4 Indian trading costs
-
-Create a versioned `IndianTradingCosts` methodology.
-
-Review the existing fee and statutory charge calculations from the Stage 0.5 paper broker rather than duplicating or contradicting them.
-
-Consider applicable cost components, including:
-- Brokerage.
-- STT.
-- Exchange transaction charges.
-- SEBI charges.
-- GST.
-- Stamp duty.
-- Other applicable statutory charges.
-
-Do not guess current rates or silently hardcode unsupported assumptions.
-
-The exact cost schedule must be explicitly versioned and documented. Use a deterministic configuration with clear assumptions and tests.
-
-If a rate is not verified, mark it as a configurable assumption and do not claim exact real-world costs.
-
-Use Decimal accounting and preserve existing fee precision and rounding conventions.
-
-## 9.5 Slippage
-
-Implement a transparent, deterministic slippage model.
-
-Possible inputs:
-- Trade direction.
-- Order quantity.
-- Available market volume.
-- Price.
-- Liquidity or ADV.
-- Configured slippage assumptions.
-
-Do not use future volume or future prices to estimate execution at the next open.
-
-If the historical data does not support a reliable fill, fail closed or record the order as unfilled according to the documented policy.
-
-## 9.6 Corporate-action replay
-
-Integrate Stage 1.2 corporate-action functionality.
-
-- Handle split and bonus share changes.
-- Handle cash dividends as cash credits under the documented payout convention.
-- Preserve raw price history.
-- Do not double-count adjusted prices and corporate-action ledger entries.
-- Fail closed on unsupported RIGHTS and MERGER events.
-- Handle symbol changes only with explicit, verified identity mapping.
-
-Keep historical portfolio quantities and cash economically consistent.
-
-## 9.7 Persistence and ownership
-
-Implement user-owned persistence using the existing authentication and IDOR protections.
-
-The roadmap calls for:
-- `BacktestRun`
-- `BacktestTrade`
-
-Inspect existing models and placeholders first.
-
-Potentially useful persisted fields include:
-- User ID.
-- Strategy/configuration.
-- Start and end dates.
-- Initial capital.
-- Execution assumptions.
-- Cost-model version.
-- Slippage-model version.
-- Corporate-action methodology version.
-- Data provenance and batch identifiers.
-- Run status.
-- Performance metrics.
-- Warnings and limitations.
-- Creation and completion timestamps.
-
-Do not persist a misleading successful result when the run failed or was incomplete.
-
-Enforce user ownership on all read, update, and delete operations. Test IDOR isolation.
-
-Use an appropriately scoped Alembic migration. Apply it to `stockpile_test_db` first. Do not apply the Stage 1.3 migration to `stockpile_db` without a separate explicit authorization after implementation and QA.
-
-## 9.8 Risk and performance metrics
-
-Reuse the existing Stage 0.3 `RiskEngine` wherever applicable.
-
-Potential metrics:
-- Total return.
-- CAGR.
-- Volatility.
-- Sharpe ratio.
-- Sortino ratio.
-- Maximum drawdown.
-- VaR.
-- CVaR.
-- Beta, when a valid benchmark series exists.
-- Win rate.
-- Average win/loss.
-- Profit factor.
-- Turnover.
-- Exposure.
-- Transaction costs.
-- Cash percentage.
-
-Every metric must have a clear mathematical definition, input requirements, annualization convention, and missing-data behavior.
-
-Do not manufacture a benchmark or risk-free rate.
-
-Keep metrics distinct from recommendation scores.
-
-## 9.9 Backtesting validation
-
-Test:
-- Next-open execution timing.
-- No same-close fills.
-- No future data access.
-- Listing and delisting eligibility.
-- Historical index membership.
-- Split and bonus replay.
-- Dividend cash credits.
-- Unsupported corporate actions.
-- Trading-cost calculations.
-- Slippage.
-- Insufficient liquidity.
-- Missing prices.
-- Cash and position reconciliation.
-- Decimal precision.
-- Portfolio drawdown.
-- RiskEngine integration.
-- Run persistence.
-- User ownership and IDOR.
-- Failed and cancelled runs.
-- Deterministic reproducibility.
-
-Use synthetic fixtures only for invariant testing and clearly label them.
-
-Do not present synthetic returns as actual strategy performance.
-
----
-
-# 10. RECOMMENDED EXECUTION ORDER FOR STAGE 1.3
-
-Do not ask Gemini to implement the entire backtesting system in one uncontrolled operation.
-
-Use bounded workstreams.
-
-### Workstream 1 — Read-only architecture and methodology design
-
-- Read current `PROJECT_STATE.md`, `TODO.md`, `DECISIONS.md`, `PHASE1_ROADMAP.md`.
-- Inspect Stage 1.1/1.2 data contracts.
-- Inspect Stage 0.5 trading-cost and paper-broker implementation.
-- Inspect `RiskEngine`.
-- Inspect existing `backend/app/backtesting/` placeholders.
-- Inspect existing backtest API stubs.
-- Inspect authentication and ownership patterns.
-- Produce a detailed Stage 1.3 design and list required migration changes.
-- Do not modify implementation files yet.
-
-### Workstream 2 — Financial methodology review
-
-Use `quant-researcher` to independently review:
-- Signal and execution timing.
-- Next-open assumptions.
-- Cost methodology.
-- Slippage.
-- Corporate-action replay.
-- Portfolio accounting.
-- Metric definitions.
-
-Resolve methodology issues before coding.
-
-### Workstream 3 — Core backtesting engine
-
-Implement the deterministic chronological engine and unit tests.
-
-Do not mix API, frontend, and engine implementation into one giant task.
-
-### Workstream 4 — Persistence and API integration
-
-Add the minimum required database migration, ownership enforcement, service layer, API schemas, and endpoints.
-
-Test migration upgrade/downgrade/upgrade on `stockpile_test_db`.
-
-### Workstream 5 — Full integration and verification
-
-Run:
-- Targeted backtesting tests.
-- Full backend tests.
-- Ruff on changed files.
-- Mypy.
-- Compileall.
-- Alembic checks.
-- Database zero-leak checks.
-- Deterministic replay tests.
-- Independent read-only QA.
-
-### Workstream 6 — Documentation and stage closure
-
-Create:
-
-`docs/PHASE1_STAGE_1_3_REPORT.md`
-
-Update:
-- `docs/PROJECT_STATE.md`
-- `docs/TODO.md`
-- `docs/DECISIONS.md` only for genuinely new durable decisions.
-
-Stop at Stage 1.3. Do not automatically start Stage 1.4.
-
----
-
-# 11. REMAINING PHASE 1 ROADMAP
-
-| Stage | Scope | Status |
+| Stage / Track | Scope | Current Status |
 |---|---|---|
-| 1.1 | Historical data and survivorship-aware universe | Complete |
-| 1.2 | Corporate actions and PIT fundamentals | Complete |
-| 1.2.1 | Defensive hardening and main DB migration | Complete |
-| 1.3 | Chronological backtesting and Indian trading costs | **Authorized next** |
-| 1.4 | Cross-sectional factor research | Not authorized |
-| 1.5 | Historical market-regime detection | Not authorized |
-| 1.6 | Multi-stock ML panel and model registry | Not authorized |
-| 1.7 | Constrained portfolio optimization | Not authorized |
-| 1.8 | DB-grounded AI research assistant | Not authorized |
-
-Do not skip stages or begin several stages concurrently.
+| **Stage 1.4 WS3 Hygiene** | Owner review/commit of uncommitted WS3 deliverables, remove stray `3.11/`, sync `PROJECT_STATE.md`/`DECISIONS.md`/`TODO.md` | **Pending owner review & commit** |
+| **Stage 1.4 WS4** | PostgreSQL Research Registry ORM + Alembic migration (incl. WS1-audited `fundamentals` `total_equity`/`ebit`/`ebitda`/`total_debt`/`cash_and_equivalents`/`monetary_unit`/provenance + `market_indices.return_type` + `panel.py:277-284` `n_cur == 0` fix) & bounded `/api/v1/research/*` endpoints | **Next planned Phase 1 milestone** *(awaiting authorization)* |
+| **P0 Operational & Security Hardening** | Production `secret_key`/`debug`/CORS validation, JWT `jti` revocation + auth rate limits, async backtest worker queue, `PortfolioSnapshot` writer, scanner/N+1 query fixes, `docker-compose.yml` frontend fix, CI + ESLint flat config + Phase 0 Ruff cleanup | Planned |
+| **P1 Frontend Catch-Up** | `/backtesting` and Watchlists UI over existing Stage 1.3 APIs; remove duplicate `/stock-analysis` engine calls | Planned |
+| **P2 Licensed Data Onboarding** | Procure survivorship-free NSE/BSE EOD, CA, and SEBI XBRL filings; build authorized adapter (fixing `NSEDataProvider` metadata) to unlock `L2–L4` | Blocked on vendor licensing |
+| **Stages 1.5–1.8 & P3** | Stage 1.5 causal `MarketRegime` history/ablation -> Stage 1.6 `feature_builder.py` PIT fixes + OOS SHAP + `ModelRegistry` -> Stage 1.7 constrained optimizer (`PENDING` proposals) -> Stage 1.8 DB-grounded AI Assistant -> News/FinBERT, F&O, Macro, WebSockets, Workspaces | Not authorized |
 
 ---
 
-# 12. FUTURE PHASE 1 STAGES — EXPECTED SCOPE
+# 9. AUTHORITATIVE REPOSITORY DOCUMENTS
 
-## Stage 1.4 — Cross-sectional factor research
-
-- Rank IC.
-- ICIR.
-- Newey-West t-statistics.
-- Quintile spreads.
-- Turnover.
-- Point-in-time factor construction.
-- Factor persistence and research reporting.
-
-## Stage 1.5 — Market regimes
-
-- Causal historical regime series.
-- Regime persistence.
-- Static versus regime-dependent factor weights.
-- Walk-forward ablation.
-- No future information in regime labels.
-
-## Stage 1.6 — Multi-stock ML
-
-- Multi-stock training panels.
-- Point-in-time feature construction.
-- Purged walk-forward validation.
-- Calibration.
-- SHAP explainability.
-- PostgreSQL model registry.
-- Explicit promotion gates.
-
-Do not populate `ml_score` until a model has passed the agreed production validation gates using appropriate real, licensed data.
-
-## Stage 1.7 — Portfolio optimization
-
-- Shrinkage covariance.
-- Constrained optimization.
-- Risk budgets.
-- Whole-share constraints.
-- Cash and liquidity constraints.
-- Batch `PENDING` TradeProposal staging.
-- RiskEngine revalidation.
-
-## Stage 1.8 — AI research assistant
-
-- Read-only DB-grounded assistant.
-- Evidence-backed answers.
-- Explainability UI.
-- Data provenance.
-- Synthetic-data watermarks.
-- No invented market information.
+Use the actual repository files whenever precision matters; this handoff summarizes them:
+- Root & Rules: `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `.agents/rules/*.md`
+- State & Decisions: `docs/PROJECT_STATE.md`, `docs/DECISIONS.md`, `docs/TODO.md`, `docs/ARCHITECTURE.md`, `docs/FINANCIAL_METHODOLOGY.md`, `docs/RISK_POLICY.md`
+- Phase 0–1 Reports: `docs/PHASE0_BASELINE.md`, `docs/PHASE0_STAGE_0_{2..7}_REPORT.md`, `docs/PHASE1_ROADMAP.md`, `docs/PHASE1_STAGE_1_1_REPORT.md`, `docs/PHASE1_STAGE_1_2_REPORT.md`, `docs/PHASE1_STAGE_1_2_1_REPORT.md`, `docs/PHASE1_STAGE_1_3_{REPORT,MIGRATION_REVIEW,WORKSTREAM_3_REPORT,WORKSTREAM_4_REPORT,WORKSTREAM_5_REPORT}.md`, `docs/PHASE1_STAGE_1_4_WORKSTREAM_{1,2,3}_REPORT.md`
 
 ---
 
-# 13. PRODUCTION HARDENING — DEFERRED P3
+# 10. CONTINUATION PROTOCOL FOR NEW CONVERSATIONS
 
-The following remain outside the immediate Stage 1.3 scope:
-
-- Restrict CORS origins through environment configuration.
-- API and authentication rate limiting.
-- Docker Compose frontend command/volume alignment.
-- `.dockerignore`.
-- Docker health checks.
-- Docker build and boot verification on a Docker-enabled host.
-- Long-running paper-trading soak tests.
-- Monitoring and alerting.
-- Official NSE/BSE data licensing and provider selection.
-- Regulatory and legal review before public/commercial investment-advice functionality or any live trading consideration.
-
-Do not let these deferred tasks derail the authorized Stage 1.3 research-engine work.
-
----
-
-# 14. DOCUMENTS THAT MUST BE TREATED AS AUTHORITATIVE
-
-Repository documentation:
-
-- `AGENTS.md`
-- `GEMINI.md`
-- `CLAUDE.md`
-- `.agents/rules/`
-- `docs/PROJECT_STATE.md`
-- `docs/ARCHITECTURE.md`
-- `docs/DECISIONS.md`
-- `docs/TODO.md`
-- `docs/FINANCIAL_METHODOLOGY.md`
-- `docs/RISK_POLICY.md`
-- `docs/PHASE0_BASELINE.md`
-- `docs/PHASE0_STAGE_0_2_REPORT.md`
-- `docs/PHASE0_STAGE_0_3_REPORT.md`
-- `docs/PHASE0_STAGE_0_4_REPORT.md`
-- `docs/PHASE0_STAGE_0_5_REPORT.md`
-- `docs/PHASE0_STAGE_0_6_REPORT.md`
-- `docs/PHASE0_STAGE_0_7_REPORT.md`
-- `docs/PHASE1_ROADMAP.md`
-- `docs/PHASE1_STAGE_1_1_REPORT.md`
-- `docs/PHASE1_STAGE_1_2_REPORT.md`
-- `docs/PHASE1_STAGE_1_2_1_REPORT.md`
-
-Use the actual repository documents when a question depends on implementation details. This handoff summarizes them but does not replace the source files.
-
----
-
-# 15. HOW THE NEW CHATGPT CONVERSATION SHOULD WORK
-
-The new conversation should behave as a continuation of the existing technical project, not as a new project kickoff.
-
-## Do not:
-
-- Re-explain the entire project to the user.
-- Rebuild Antigravity instructions.
-- Repeat Phase 0 audits.
-- Reinstall already configured dependencies.
-- Recreate PostgreSQL databases.
-- Ask for credentials.
-- Start Stage 1.4.
-- Integrate live market data.
-- Make broad speculative refactors.
-- Claim code, tests, or migrations were verified without evidence.
+## Do Not:
+- Restart the project, re-run broad Phase 0 audits, or rebuild Antigravity rules/skills/hooks.
+- Recreate, reset, or truncate `stockpile_db` / `stockpile_test_db`, touch legacy `stockpile` / `munchly`, or expose `.env` / credentials.
+- Change `TRADING_MODE` from `PAPER`, enable external providers without authorization, claim `L2–L4` alpha on synthetic fixtures, or modify code/DB schemas without explicit owner authorization.
+- Claim any test, lint, type check, or migration passed without executing it after the final edit and observing its actual output.
 
 ## Do:
-
-1. Treat Stage 1.2.1 as complete.
-2. Treat both canonical databases as being at `58e28da1e0db`.
-3. Treat Stage 1.3 as the authorized next stage.
-4. Begin with a bounded read-only inspection of the existing backtesting architecture.
-5. Use the existing methodology, ORM contracts, data provenance, calendar, and risk engine.
-6. Have `quant-researcher` review important financial methodology.
-7. Implement in small, independently verifiable workstreams.
-8. Use `qa-security-engineer` for read-only independent audits.
-9. Keep the user informed with clear GO/NO-GO decisions.
-10. End Stage 1.3 with a complete evidence-based report.
-
-## Token efficiency requirements
-
-The user wants high implementation value per token.
-
-- Ask Gemini to read only the relevant files and documentation.
-- Reuse existing project context.
-- Avoid asking it to dump entire repositories.
-- Give precise file boundaries and acceptance criteria.
-- Avoid repeated generic audits.
-- Do not run multiple agents over the same broad task unnecessarily.
-- Prefer one well-scoped implementation prompt at a time.
-- Have each task report exact changed files, commands, outputs, and unresolved issues.
-- Never accept unsupported completion claims.
+1. Respect the active git working tree containing verified uncommitted Stage 1.4 WS3 work (`16` changed/untracked WS3 paths plus `3.11/`).
+2. Confirm with the owner whether the first step is **(A)** reviewing/committing Stage 1.4 WS3 + syncing `PROJECT_STATE.md` / `TODO.md` / `DECISIONS.md`, **(B)** starting Stage 1.4 Workstream 4 design/implementation, or **(C)** addressing specific P0 hardening items.
+3. Keep changes tightly scoped, use `quant-researcher` for financial/statistical validation and read-only `qa-security-engineer` for independent verification, and preserve exact file/command reporting.
 
 ---
 
-# 16. IMMEDIATE FIRST TASK IN THE NEW CONVERSATION
+# 11. ONE-PAGE EXECUTIVE SUMMARY
 
-Start by preparing a precise Antigravity prompt for **Stage 1.3 Workstream 1 — Read-only Backtesting Architecture and Methodology Audit**.
-
-The first task must:
-
-- Read the repository instructions.
-- Read the Stage 1.3 roadmap section.
-- Inspect current backtesting placeholders and API stubs.
-- Inspect `PaperTradingService` and Stage 0.5 fee calculations.
-- Inspect `RiskEngine`.
-- Inspect Stage 1.1 historical data and Stage 1.2 corporate-action contracts.
-- Inspect `IndianMarketCalendar`.
-- Inspect user authentication and IDOR ownership patterns.
-- Identify existing reusable components.
-- Identify required new models, services, API routes, and migration changes.
-- Produce an implementation design with a dependency order.
-- Define execution timing, accounting, costs, slippage, corporate-action replay, metrics, and test strategy.
-- Identify any assumptions that require explicit decisions.
-- Have `quant-researcher` review the financial methodology.
-- Do not modify code, migrations, database schemas, or configuration.
-- Do not run destructive commands.
-- Stop and present the design for review before implementation.
-
-**The desired output is a detailed, bounded Stage 1.3 technical design—not a code implementation.**
-
-After reviewing that design, proceed with the core engine implementation as a separate task.
-
----
-
-# 17. CURRENT PROJECT STATUS — ONE-PAGE SUMMARY
-
-**Project:** StockPile  
-**Repository:** `D:\Projects\StockPile`  
-**Branch:** `main`  
-**Last documented HEAD:** `403dd87`  
-**Operating mode:** PAPER  
-**Initial capital:** INR 5,000  
-**Canonical databases:** Both at `58e28da1e0db (head)`  
-**Phase 0:** Complete  
-**Phase 1.1:** Complete  
-**Phase 1.2:** Complete  
-**Phase 1.2.1:** Complete and independently QA-approved  
-**Latest backend suite:** 173 passed  
-**Latest full backend mypy:** 80 source files, no issues  
-**Latest changed-file Ruff:** All checks passed  
-**External providers:** Disabled  
-**Live trading:** Prohibited  
-**Next authorized work:** Phase 1 Stage 1.3 — Chronological Backtesting Engine & Indian Trading-Cost Simulation  
-**Next immediate action:** Read-only Stage 1.3 architecture and methodology design  
-**Do not start:** Stage 1.4 or any later stage without separate authorization.
+- **Project / Repo:** StockPile (`d:\Projects\StockPile`, branch `main`)
+- **Committed HEAD:** `4b73978` *(plus verified uncommitted Stage 1.4 WS3 deliverables awaiting owner acceptance & commit)*
+- **Operating Mode / Capital:** `PAPER` only, `INR 5,000` default capital; human-approved `PENDING` proposals only
+- **Canonical Databases:** `stockpile_db` & `stockpile_test_db` both at **`33c8a72e4933 (head)`**, `30` tables (`29` domain + `alembic_version`), `10` PostgreSQL enums, **`0` domain rows**
+- **Data / Epistemic Cap:** `L1_TECHNICAL` synthetic fixtures only (`data/` = `0` files, external providers disabled)
+- **Completed Scope:** Phase 0 (`0.1–0.7`), Phase 1 Stages `1.1`, `1.2`, `1.2.1`, `1.3`, and `1.4 WS1–WS3` (WS3 uncommitted)
+- **Latest Full Pytest Baseline (WS3 Report):** `248 passed in 482.43s` (`0` failed, `0` skipped); `quant-researcher` `GO`, `qa-security-engineer` `GO`
+- **Read-Only Audit Checks (2026-12-02):** Backend+ML `mypy` `106` files clean; repo `ruff` `64` pre-existing Phase 0 items (`0` in Stage 1.3/1.4); frontend `tsc --noEmit` & `npm run lint` clean
+- **Immediate Next Gate:** Owner acceptance & commit of Stage 1.4 WS3 (+ docs sync) -> authorization for **Stage 1.4 WS4** (Research Registry ORM/migration + `/api/v1/research/*` API) or **P0** hardening.
 
 **End of master handoff.**
