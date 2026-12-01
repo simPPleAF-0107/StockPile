@@ -531,6 +531,12 @@ def _compute_panel_reproducibility_hash(
         "methodology": RESEARCH_PANEL_METHODOLOGY_VERSION,
         "start_date": config.start_date.isoformat(),
         "end_date": config.end_date.isoformat(),
+        "universe": {
+            "mode": config.universe.mode,
+            "index_name": config.universe.index_name,
+            "instrument_ids": list(config.universe.instrument_ids),
+            "include_synthetic": config.universe.include_synthetic,
+        },
         "factor_codes": list(config.factor_codes),
         "factor_version": config.factor_version,
         "factor_hashes": factor_code_hashes,
@@ -538,6 +544,14 @@ def _compute_panel_reproducibility_hash(
         "exit_convention": config.exit_convention,
         "consolidation_mode": config.consolidation_mode,
         "neutralization_mode": config.neutralization_mode,
+        "return_convention": config.return_convention,
+        "min_adv_20": float(config.min_adv_20),
+        "min_adtv_20_inr": float(config.min_adtv_20_inr),
+        "ic_min_n": int(config.ic_min_n),
+        "quintile_min_n": int(config.quintile_min_n),
+        "max_exit_wait_sessions": int(config.max_exit_wait_sessions),
+        "require_explicit_inr_unit": bool(config.require_explicit_inr_unit),
+        "max_fundamental_age_override": config.max_fundamental_age_override,
         "eval_dates": [d.isoformat() for d in evaluation_dates],
         "factor_vectors": {
             code: {
@@ -970,9 +984,13 @@ class PITPanelBuilder:
 
                     c_tr = clean_tr_by_iid[iid]
                     c_sp = clean_split_by_iid[iid]
+                    lb_span = max(
+                        spec.lookback_sessions,
+                        (spec.min_history_bars - 1) if spec.min_history_bars > 1 else 0,
+                    )
                     lb_start_f = (
-                        all_sessions[max(0, idx_t - (spec.min_history_bars - 1))]
-                        if spec.min_history_bars > 1
+                        all_sessions[max(0, idx_t - lb_span)]
+                        if lb_span > 0
                         else date_t
                     )
 
