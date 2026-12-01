@@ -76,12 +76,12 @@ _SENSITIVE_FILE_RE = re.compile(
 _SECRET_VALUE_RE = re.compile(
     r"(?i)(?:\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"
     r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?"
-    r"|\b[A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|key)\s*[:=]\s*[^\s,;\"'\}\]]+)"
+    r"|(?:\"|')?\b[A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|key)\b(?:\"|')?\s*[:=]\s*(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;\"'\}\]]+))"
 )
 _NON_INR_HEADER_HINT_RE = re.compile(
     r"(?i)(?:"
-    r"(?:_crores?|_cr|_lakhs?|_lac|in_crores|in_lakhs|_usd|_eur|_gbp|_jpy|_millions?|_billions?)(?=_|\b|$)"
-    r"|[\(\[\s](?:in\s*)?(?:cr|crores?|lakhs?|lac|mn|millions?|bn|billions?|usd|eur|gbp|jpy)\b[\)\]]?"
+    r"(?:_crores?|_crs?|_cr|_lakhs?|_lacs?|_lac|in_crores|in_crs?|in_lakhs|in_lacs?|_usd|_eur|_gbp|_jpy|_millions?|_billions?)(?=_|\b|$)"
+    r"|[\(\[\s](?:in\s*)?(?:crs?|crores?|lacs?|lakhs?|lac|mn|millions?|bn|billions?|usd|eur|gbp|jpy)\b[\)\]]?"
     r")"
 )
 _FUNDAMENTAL_UNIT_COLUMNS = ("monetary_unit", "currency_unit", "unit", "scale", "reporting_unit")
