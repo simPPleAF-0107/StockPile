@@ -1,11 +1,16 @@
 """
-StockPile — Phase 1 Stage 1.4 Research Package (Workstream 2: PIT Panel & Factor Engine)
+StockPile — Phase 1 Stage 1.4 Research Package (Workstreams 2 & 3)
 
-Bounded strictly to point-in-time cross-sectional panel construction, deterministic 22-field
-factor definitions, safe corporate-action slicing, SEBI LODR PIT TTM aggregation, causal
-forward returns, and missingness classification at `L1_TECHNICAL` technical validity.
-Statistical validation (WS3), ORM/persistence (WS4), and API routes (WS4) remain excluded.
+Exposes point-in-time cross-sectional panel construction, deterministic 22-field factor
+definitions, statistical validation (`stats.py`), continuous-series causal regime analysis
+(`regimes.py`), purged/embargoed chronological splits (`splits.py`), and Level 3 `BacktestEngine`
+integration (`backtest_adapter.py`). Strictly capped at `L1_TECHNICAL` on synthetic data.
+ORM/persistence and FastAPI routes (WS4) remain excluded.
 """
+from .backtest_adapter import (
+    Level3BacktestComparison,
+    run_level3_factor_backtest,
+)
 from .corporate_actions import CleanCASliceResult, adjust_ohlcv_clean_slice_as_of
 from .factors import (
     AtomicFactorResult,
@@ -42,6 +47,15 @@ from .processor import (
     ProcessedCrossSectionDate,
     process_cross_section_date,
 )
+from .regimes import (
+    CausalRegimeSeries,
+    RegimeCoefficientStats,
+    RegimeContrastStats,
+    RegimeHACAnalysisResult,
+    RegimeLabel,
+    evaluate_regime_dummy_hac,
+    label_causal_market_regimes,
+)
 from .specs import (
     FACTOR_REGISTRY,
     FACTOR_SPEC_FIELD_COUNT,
@@ -53,11 +67,57 @@ from .specs import (
     get_factor_spec,
     list_registered_factors,
 )
+from .splits import (
+    ChronologicalFold,
+    ChronologicalSplitPlan,
+    HoldoutEvaluationReceipt,
+    HoldoutLockRegistry,
+    HoldoutSealedViolationError,
+    SplitTrack,
+    assert_fold_causality,
+    generate_chronological_splits,
+    validate_purge_and_embargo,
+)
+from .stats import (
+    COST_ASSUMPTION_NOTICE,
+    PRI_VS_TRI_NOTE,
+    BartlettHACResult,
+    CrossSectionFactorEvaluation,
+    DecayCurvePoint,
+    DeflatedSharpeResult,
+    HCCalibrationScenarioReport,
+    JTTrancheResult,
+    MultipleTestingEntry,
+    MultipleTestingResult,
+    NonOverlappingICResult,
+    TrialCounterLedger,
+    apply_benjamini_yekutieli,
+    apply_holm_bonferroni,
+    compute_bartlett_bandwidth,
+    compute_bartlett_hac_mean_test,
+    compute_deflated_sharpe_ratio,
+    compute_dsr_across_trial_scales,
+    compute_ic_decay_curve,
+    compute_non_overlapping_ic_analysis,
+    estimate_one_way_delivery_cost_bps,
+    evaluate_panel_factor_statistics,
+    expected_max_standard_normal_order_stat,
+    run_bartlett_hac_monte_carlo_calibration,
+    simulate_jt_tranche_quintiles,
+)
 
 __all__ = [
     "AtomicFactorResult",
+    "BartlettHACResult",
+    "COST_ASSUMPTION_NOTICE",
+    "CausalRegimeSeries",
+    "ChronologicalFold",
+    "ChronologicalSplitPlan",
     "CleanCASliceResult",
     "CleanSeriesBuffers",
+    "CrossSectionFactorEvaluation",
+    "DecayCurvePoint",
+    "DeflatedSharpeResult",
     "DelistingExposureSummary",
     "ExitConvention",
     "FACTOR_REGISTRY",
@@ -65,30 +125,65 @@ __all__ = [
     "FactorSpec",
     "ForwardReturnObservation",
     "ForwardStatus",
+    "HCCalibrationScenarioReport",
+    "HoldoutEvaluationReceipt",
+    "HoldoutLockRegistry",
+    "HoldoutSealedViolationError",
+    "JTTrancheResult",
+    "Level3BacktestComparison",
     "LiquidityGateResult",
     "MISSING_REASON_PRECEDENCE",
     "MissingReason",
+    "MultipleTestingEntry",
+    "MultipleTestingResult",
     "NeutralizationMode",
+    "NonOverlappingICResult",
     "PITFundamentalSnapshot",
     "PITPanel",
     "PITPanelBuilder",
     "PITPanelConfig",
+    "PRI_VS_TRI_NOTE",
     "ProcessedCrossSectionDate",
     "RESEARCH_PANEL_METHODOLOGY_VERSION",
+    "RegimeCoefficientStats",
+    "RegimeContrastStats",
+    "RegimeHACAnalysisResult",
+    "RegimeLabel",
     "RegisteredFactor",
+    "SplitTrack",
+    "TrialCounterLedger",
     "adjust_ohlcv_clean_slice_as_of",
     "aggregate_pit_ttm_fundamentals",
+    "apply_benjamini_yekutieli",
+    "apply_holm_bonferroni",
+    "assert_fold_causality",
     "compute_atomic_factor_for_instrument",
+    "compute_bartlett_bandwidth",
+    "compute_bartlett_hac_mean_test",
     "compute_causal_beta_as_of",
+    "compute_deflated_sharpe_ratio",
+    "compute_dsr_across_trial_scales",
     "compute_forward_return_for_instrument",
+    "compute_ic_decay_curve",
+    "compute_non_overlapping_ic_analysis",
     "compute_spec_sha256",
+    "estimate_one_way_delivery_cost_bps",
+    "evaluate_panel_factor_statistics",
+    "evaluate_regime_dummy_hac",
     "evaluate_upstream_liquidity_gate",
+    "expected_max_standard_normal_order_stat",
+    "generate_chronological_splits",
     "get_factor_spec",
     "is_financial_company",
+    "label_causal_market_regimes",
     "list_registered_factors",
     "process_cross_section_date",
     "reject_log_return_columns",
     "resolve_highest_precedence_reason",
+    "run_bartlett_hac_monte_carlo_calibration",
+    "run_level3_factor_backtest",
     "select_single_track_pit_fundamentals",
+    "simulate_jt_tranche_quintiles",
+    "validate_purge_and_embargo",
     "validate_return_convention",
 ]
