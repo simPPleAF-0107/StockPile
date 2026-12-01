@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -582,3 +583,276 @@ def get_strategy(strategy_name: str, params: dict[str, Any] | None = None) -> Ba
     if clean == "technical_score":
         return TechnicalScoreStrategy(params)
     raise ValueError(f"Unsupported strategy_name={strategy_name!r}; allowed={sorted(ALLOWED_STRATEGIES)}")
+
+
+class FactorQuintileStrategy(BacktestStrategy):
+    """Causal cross-sectional factor quintile / equal-weight strategy for Stage 1.4 Level 3.
+
+    Enforces `T+1` two-step rebalancing (`SELL` -> wait settlement lag -> `BUY`) so cash proceeds
+    settled at `T+1+lag` pre-open never trigger false `INSUFFICIENT_CASH` rejections on buys.
+    """
+
+    name = "factor_quintile"
+
+    def __init__(self, params: dict[str, Any] | None = None) -> None:
+        super().__init__(params)
+        self._pending_buy_wave: tuple[int, list[tuple[int, float]], int] | None = None
+        self.requested_buy_slots_count: int = 0
+
+    def validate_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        mode = str(params.get("mode", "quintile")).strip().lower()
+        if mode not in ("quintile", "equal_weight_all"):
+            raise ValueError(f"FactorQuintileStrategy mode must be 'quintile' or 'equal_weight_all', got {mode!r}")
+        signals_by_date = dict(params.get("signals_by_date") or {})
+        quintiles_raw = params.get("quintiles_by_date")
+        quintiles_by_date = dict(quintiles_raw) if quintiles_raw is not None else None
+        if not signals_by_date and quintiles_by_date is None and mode == "quintile":
+            raise ValueError("FactorQuintileStrategy requires signals_by_date or quintiles_by_date")
+
+        target_quintile = int(params.get("target_quintile", 5))
+        if target_quintile < 1 or target_quintile > 5:
+            raise ValueError(f"target_quintile must lie in [1, 5], got {target_quintile}")
+
+        rebalance_every = int(params.get("rebalance_every_sessions", 20))
+        if rebalance_every < 1:
+            raise ValueError(f"rebalance_every_sessions must be >= 1, got {rebalance_every}")
+
+        stop_pct = params.get("stop_loss_pct")
+        if stop_pct is not None and (not isinstance(stop_pct, int | float) or not (0.0 < float(stop_pct) < 1.0)):
+            raise ValueError("stop_loss_pct must lie in (0, 1) or be None")
+
+        cash_buffer_pct = float(params.get("cash_buffer_pct", 0.02))
+        if not (0.0 <= cash_buffer_pct < 0.25):
+            raise ValueError(f"cash_buffer_pct must lie in [0, 0.25), got {cash_buffer_pct}")
+
+        max_positions = params.get("max_positions")
+        if max_positions is not None and int(max_positions) < 1:
+            raise ValueError("max_positions must be >= 1 when specified")
+
+        return {
+            "mode": mode,
+            "signals_by_date": signals_by_date,
+            "quintiles_by_date": quintiles_by_date,
+            "target_quintile": target_quintile,
+            "rebalance_every_sessions": rebalance_every,
+            "stop_loss_pct": float(stop_pct) if stop_pct is not None else None,
+            "cash_buffer_pct": cash_buffer_pct,
+            "max_positions": int(max_positions) if max_positions is not None else None,
+        }
+
+    def _select_targets_on_date(
+        self,
+        market_view: PointInTimeMarketView,
+    ) -> list[tuple[int, float]]:
+        as_of: date = market_view.as_of_date
+        eligible_active: dict[int, float] = {}
+        for iid in market_view.eligible_instrument_ids():
+            bar = market_view.get_raw_bar(iid, as_of)
+            if bar is not None and not bar.is_suspended and bar.close > Decimal("0"):
+                eligible_active[iid] = float(bar.close)
+
+        if not eligible_active:
+            return []
+
+        scores_today: dict[int, float] = self.params["signals_by_date"].get(as_of, {})
+        if self.params["mode"] == "equal_weight_all":
+            if scores_today:
+                pool = sorted(iid for iid in eligible_active if iid in scores_today)
+                if not pool:
+                    pool = sorted(eligible_active.keys())
+            else:
+                pool = sorted(eligible_active.keys())
+            targets = [(iid, float(scores_today.get(iid, 1.0))) for iid in pool]
+        else:
+            q_map_all: dict[date, dict[int, int]] | None = self.params["quintiles_by_date"]
+            tq: int = self.params["target_quintile"]
+            if q_map_all is not None:
+                q_today = q_map_all.get(as_of)
+                if not q_today:
+                    return []
+                targets = [
+                    (iid, float(scores_today.get(iid, float(tq))))
+                    for iid, bkt in q_today.items()
+                    if bkt == tq and iid in eligible_active
+                ]
+            else:
+                if not scores_today:
+                    return []
+                valid_pairs = [
+                    (iid, float(sc))
+                    for iid, sc in scores_today.items()
+                    if iid in eligible_active and math.isfinite(float(sc))
+                ]
+                if len(valid_pairs) < 5:
+                    return []
+                valid_pairs.sort(key=lambda x: (x[1], -x[0]))
+                n_v = len(valid_pairs)
+                lo_idx = int(math.floor(((tq - 1) / 5.0) * n_v))
+                hi_idx = int(math.floor((tq / 5.0) * n_v)) if tq < 5 else n_v
+                targets = valid_pairs[lo_idx:hi_idx]
+
+        targets.sort(key=lambda x: (-x[1], x[0]))
+        max_pos = self.params["max_positions"]
+        if max_pos is not None:
+            targets = targets[:max_pos]
+        return targets
+
+    def _emit_buy_wave(
+        self,
+        *,
+        targets: list[tuple[int, float]],
+        budget_cash: Decimal,
+        market_view: PointInTimeMarketView,
+        ledger: PortfolioLedger,
+        config: BacktestConfig,
+        reason: str,
+    ) -> list[SignalIntent]:
+        if not targets or budget_cash <= Decimal("0"):
+            return []
+
+        nav = _current_portfolio_nav(market_view, ledger)
+        if nav <= Decimal("0"):
+            return []
+
+        max_stock_pct, max_risk_pct, min_cash_pct = _risk_limits_from_config(config)
+        buffer_mult = Decimal(str(max(0.0, 1.0 - float(self.params["cash_buffer_pct"]))))
+        spendable_cash = quantize_decimal(budget_cash * buffer_mult, Decimal("0.01"))
+        if config.enforce_risk_gates:
+            reserve = nav * min_cash_pct
+            spendable_cash = max(Decimal("0"), spendable_cash - reserve)
+        if spendable_cash <= Decimal("0"):
+            return []
+
+        target_slot_val = nav / Decimal(len(targets))
+        # Allocate available spendable cash cleanly in proportion to target weight shortfall
+        shortfalls: list[tuple[int, float, Decimal, Decimal]] = []
+        total_shortfall = Decimal("0")
+        for iid, score in targets:
+            bar = market_view.get_raw_bar(iid, market_view.as_of_date)
+            if bar is None or bar.is_suspended or bar.close <= Decimal("0"):
+                continue
+            held_qty = ledger.held_quantity(iid)
+            held_val = Decimal(held_qty) * bar.close
+            deficit = max(Decimal("0"), target_slot_val - held_val)
+            # For new slots or underweight targets allocate capital proportionally
+            if deficit > Decimal("0"):
+                shortfalls.append((iid, score, bar.close, deficit))
+                total_shortfall += deficit
+
+        if total_shortfall <= Decimal("0"):
+            return []
+
+        buys: list[SignalIntent] = []
+        for iid, score, close_px, deficit in shortfalls:
+            self.requested_buy_slots_count += 1
+            alloc_cash = spendable_cash * (deficit / total_shortfall)
+            stop_px = _stop_loss_price(close_px, self.params["stop_loss_pct"])
+            held_val = Decimal(ledger.held_quantity(iid)) * close_px
+            qty = _compute_conservative_buy_qty(
+                close_price=close_px,
+                stop_loss=stop_px,
+                budget_cash=alloc_cash,
+                portfolio_value=nav,
+                existing_stock_val=held_val,
+                config=config,
+                max_stock_pct=max_stock_pct,
+                max_risk_pct=max_risk_pct,
+                min_cash_reserve_pct=Decimal("0"),  # reserve already subtracted cleanly from spendable_cash
+            )
+            if qty > 0:
+                buys.append(
+                    SignalIntent(
+                        instrument_id=iid,
+                        side="BUY",
+                        quantity=qty,
+                        stop_loss=stop_px,
+                        signal_score=score,
+                        reason=reason,
+                    )
+                )
+        return buys
+
+    def generate_signals(
+        self,
+        market_view: PointInTimeMarketView,
+        ledger: PortfolioLedger,
+        config: BacktestConfig,
+    ) -> list[SignalIntent]:
+        step_idx = max(
+            0,
+            sum(1 for d in market_view._sessions_up_to_date if d >= config.start_date) - 1,
+        )
+
+        # Step 2 of T+1 two-step rebalance: emit pending BUY wave once settlement completes
+        if self._pending_buy_wave is not None:
+            sell_step, saved_targets, wait_lag = self._pending_buy_wave
+            if (step_idx - sell_step) >= wait_lag:
+                self._pending_buy_wave = None
+                # Proceeds from SELLs filled at sell_step+1 settle before open of sell_step+1+wait_lag (= step_idx+1)
+                expected_budget = ledger.settled_cash + ledger.unsettled_cash
+                return self._emit_buy_wave(
+                    targets=saved_targets,
+                    budget_cash=expected_budget,
+                    market_view=market_view,
+                    ledger=ledger,
+                    config=config,
+                    reason=f"Factor {self.params['mode']} rebalance BUY wave post T+{wait_lag} settlement",
+                )
+            return []
+
+        if step_idx % self.params["rebalance_every_sessions"] != 0:
+            return []
+
+        targets = self._select_targets_on_date(market_view)
+        if not targets:
+            return []
+
+        target_set = {iid for iid, _ in targets}
+        held_ids = sorted(ledger.lots_by_instrument.keys())
+        nav = _current_portfolio_nav(market_view, ledger)
+        target_slot_val = (nav / Decimal(len(targets))) if nav > Decimal("0") else Decimal("0")
+
+        sell_intents: list[SignalIntent] = []
+        for iid in held_ids:
+            if iid not in target_set:
+                sell_intents.append(
+                    SignalIntent(
+                        instrument_id=iid,
+                        side="SELL",
+                        close_position=True,
+                        reason="Dropped from factor rebalance target set",
+                        exit_reason=ExitReason.REBALANCE,
+                    )
+                )
+            elif target_slot_val > Decimal("0"):
+                bar = market_view.get_raw_bar(iid, market_view.as_of_date)
+                if bar is not None and not bar.is_suspended and bar.close > Decimal("0"):
+                    held_qty = ledger.held_quantity(iid)
+                    held_val = Decimal(held_qty) * bar.close
+                    if held_val > target_slot_val * Decimal("1.15"):
+                        target_qty = int(target_slot_val // bar.close)
+                        trim_qty = max(0, held_qty - target_qty)
+                        if trim_qty > 0 and trim_qty < held_qty:
+                            sell_intents.append(
+                                SignalIntent(
+                                    instrument_id=iid,
+                                    side="SELL",
+                                    quantity=trim_qty,
+                                    close_position=False,
+                                    reason="Trim overweight target position",
+                                    exit_reason=ExitReason.REBALANCE,
+                                )
+                            )
+
+        if sell_intents and config.settlement_lag_days >= 1:
+            self._pending_buy_wave = (step_idx, targets, config.settlement_lag_days)
+            return sell_intents
+
+        return sell_intents + self._emit_buy_wave(
+            targets=targets,
+            budget_cash=ledger.settled_cash,
+            market_view=market_view,
+            ledger=ledger,
+            config=config,
+            reason=f"Factor {self.params['mode']} rebalance BUY",
+        )
