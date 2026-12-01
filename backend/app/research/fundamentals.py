@@ -85,6 +85,8 @@ class PITFundamentalSnapshot:
     piotroski_age_sessions: int | None
     has_any_filings: bool = False
     has_pit_excluded_filings: bool = False
+    has_null_published_at_filings: bool = False
+    has_pit_excluded_annual_filings: bool = False
 
 
 def is_financial_company(sector: str | None, industry: str | None = None) -> bool:
@@ -280,22 +282,36 @@ def aggregate_pit_ttm_fundamentals(
     session_grid = _normalize_observed_sessions(observed_sessions)
     any_filings = False
     any_pit_excluded = False
+    any_null_pub = False
+    any_pit_excluded_annual = False
     for fl in filings:
         if isinstance(fl, dict):
             is_syn = bool(fl.get("is_synthetic", False))
             pub_at = fl.get("published_at")
+            pe_d = fl.get("period_end_date")
+            fq_raw = fl.get("fiscal_quarter")
         else:
             is_syn = bool(getattr(fl, "is_synthetic", False))
             pub_at = getattr(fl, "published_at", None)
+            pe_d = getattr(fl, "period_end_date", None)
+            fq_raw = getattr(fl, "fiscal_quarter", None)
         if not include_synthetic and is_syn:
+            continue
+        period_reached = pe_d is None or pe_d <= as_of_date
+        if not period_reached:
             continue
         any_filings = True
         if pub_at is None:
+            any_null_pub = True
             any_pit_excluded = True
+            if fq_raw is None:
+                any_pit_excluded_annual = True
         else:
             eff_pub = _resolve_pub_date_precomputed(pub_at, calendar_eff, session_grid)
             if eff_pub > as_of_date:
                 any_pit_excluded = True
+                if fq_raw is None:
+                    any_pit_excluded_annual = True
 
     selected, track, has_bad_unit, unit_err, warnings = select_single_track_pit_fundamentals(
         filings,
@@ -351,6 +367,8 @@ def aggregate_pit_ttm_fundamentals(
             piotroski_age_sessions=None,
             has_any_filings=any_filings,
             has_pit_excluded_filings=any_pit_excluded,
+            has_null_published_at_filings=any_null_pub,
+            has_pit_excluded_annual_filings=any_pit_excluded_annual,
         )
 
     quarters: dict[tuple[int, int], dict[str, Any]] = {}
@@ -445,10 +463,15 @@ def aggregate_pit_ttm_fundamentals(
             cur_key = _prev_fiscal_quarter(*cur_key)
         if len(chain) == 4:
             pe_dates = [c["period_end_date"] for c in chain if c.get("period_end_date") is not None]
+            chain_fys = [int(c["fiscal_year"]) for c in chain if c.get("fiscal_year") is not None]
             stale_vs_annual = (
                 latest_annual_fy is not None
                 and (
-                    latest_annual_fy in skipped_q4_fys
+                    any(fy_c in skipped_q4_fys for fy_c in chain_fys)
+                    or (
+                        latest_annual_fy in skipped_q4_fys
+                        and (not chain_fys or max(chain_fys) <= latest_annual_fy)
+                    )
                     or (latest_annual_pe is not None and pe_dates and latest_annual_pe > max(pe_dates))
                 )
             )
@@ -714,4 +737,6 @@ def aggregate_pit_ttm_fundamentals(
         piotroski_age_sessions=piotroski_age,
         has_any_filings=any_filings,
         has_pit_excluded_filings=any_pit_excluded,
+        has_null_published_at_filings=any_null_pub,
+        has_pit_excluded_annual_filings=any_pit_excluded_annual,
     )
