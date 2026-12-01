@@ -154,6 +154,8 @@ def evaluate_upstream_liquidity_gate(
 ) -> LiquidityGateResult:
     """Evaluate upstream tradability, activity, split-adjusted ADV_20, and rupee ADTV_20."""
     bar_t = raw_bars_by_date.get(as_of_date)
+    if bar_t is not None and not include_synthetic and bar_t.is_synthetic:
+        bar_t = None
     if bar_t is None:
         return LiquidityGateResult(
             passed=False,
@@ -454,6 +456,8 @@ def _compute_div_yield_ttm(
     min_bars: int,
 ) -> tuple[float | None, MissingReason | None]:
     bar_t = raw_bars_by_date.get(as_of_date)
+    if bar_t is not None and not include_synthetic and bar_t.is_synthetic:
+        bar_t = None
     if bar_t is None:
         return None, MissingReason.MISSING_SOURCE_DATA
     if bar_t.is_suspended or bar_t.volume <= 0:
@@ -545,17 +549,20 @@ def _check_fund_component_readiness(
     """Enforce `7 (PIT/stale) -> 1 (missing source) -> 2 (missing prior-year history)` cleanly."""
     if fund_snapshot is None:
         return MissingReason.INSUFFICIENT_PIT_AVAILABILITY
+    has_missing_age = False
     for age in ages:
         if age is None:
-            if fund_snapshot.has_pit_excluded_filings:
-                return MissingReason.INSUFFICIENT_PIT_AVAILABILITY
-            return MissingReason.MISSING_SOURCE_DATA
-        if max_age is not None and age > max_age:
+            has_missing_age = True
+        elif max_age is not None and age > max_age:
             return MissingReason.INSUFFICIENT_PIT_AVAILABILITY
-    if any(v is None for v in prior_year_values):
-        return MissingReason.INSUFFICIENT_HISTORY
+    if has_missing_age:
+        if fund_snapshot.has_pit_excluded_filings:
+            return MissingReason.INSUFFICIENT_PIT_AVAILABILITY
+        return MissingReason.MISSING_SOURCE_DATA
     if any(v is None for v in required_values):
         return MissingReason.MISSING_SOURCE_DATA
+    if any(v is None for v in prior_year_values):
+        return MissingReason.INSUFFICIENT_HISTORY
     return None
 
 
@@ -958,7 +965,11 @@ def compute_atomic_factor_for_instrument(
     if factor_code == "qual_piotroski":
         p_age = fund_snapshot.piotroski_age_sessions
         if p_age is None:
-            if fund_snapshot.has_pit_excluded_filings and fund_snapshot.bs_age_sessions is None:
+            if (
+                fund_snapshot.has_null_published_at_filings
+                or fund_snapshot.has_pit_excluded_annual_filings
+                or (fund_snapshot.has_pit_excluded_filings and fund_snapshot.bs_age_sessions is None)
+            ):
                 p_err: MissingReason | None = MissingReason.INSUFFICIENT_PIT_AVAILABILITY
             elif max_age is not None and fund_snapshot.bs_age_sessions is not None and fund_snapshot.bs_age_sessions > max_age:
                 p_err = MissingReason.INSUFFICIENT_PIT_AVAILABILITY
@@ -969,7 +980,9 @@ def compute_atomic_factor_for_instrument(
         elif max_age is not None and p_age > max_age:
             p_err = MissingReason.INSUFFICIENT_PIT_AVAILABILITY
         elif fund_snapshot.piotroski_score_0_100 is None or fund_snapshot.piotroski_evaluable_criteria < 5:
-            p_err = MissingReason.INSUFFICIENT_PIT_AVAILABILITY
+            # Both consecutive FYs are PIT-visible and fresh (`<= max_age`); fewer than 5 evaluable
+            # criteria reflects missing source accounting items rather than PIT unavailability.
+            p_err = MissingReason.MISSING_SOURCE_DATA
         else:
             p_err = None
         if p_err is not None or liq_short_reason is not None:
