@@ -1134,3 +1134,234 @@ class TestCrossSectionProcessorAndFullL1Pipeline:
             panel_override.missing_summary_by_factor["qual_gp_ta"][MissingReason.INSUFFICIENT_PIT_AVAILABILITY.value]
             >= 20
         )
+
+    def test_ws2_low_and_informational_remediations(self):
+        from backend.app.backtesting.types import CorporateActionEvent
+        from backend.app.data.ingestion.batches import _NON_INR_HEADER_HINT_RE
+        from backend.app.database.models.market_data import CorporateActionType
+        from backend.app.research.factors import _check_fund_component_readiness
+
+        as_of = date(2022, 6, 20)
+
+        # Low #1: _check_fund_component_readiness must scan all ages (stale 7 > 1) and
+        # classify MISSING_SOURCE_DATA (1) ahead of INSUFFICIENT_HISTORY (2).
+        snap_stale_second = aggregate_pit_ttm_fundamentals([], as_of, include_synthetic=True)
+        snap_stale_second = replace(snap_stale_second, has_any_filings=True, has_pit_excluded_filings=False)
+        assert (
+            _check_fund_component_readiness(
+                snap_stale_second,
+                ages=(None, 300),
+                required_values=(None,),
+                max_age=260,
+                prior_year_values=(None,),
+            )
+            == MissingReason.INSUFFICIENT_PIT_AVAILABILITY
+        )
+        assert (
+            _check_fund_component_readiness(
+                snap_stale_second,
+                ages=(20,),
+                required_values=(None,),
+                max_age=260,
+                prior_year_values=(None,),
+            )
+            == MissingReason.MISSING_SOURCE_DATA
+        )
+        assert (
+            _check_fund_component_readiness(
+                snap_stale_second,
+                ages=(20,),
+                required_values=(100.0,),
+                max_age=260,
+                prior_year_values=(None,),
+            )
+            == MissingReason.INSUFFICIENT_HISTORY
+        )
+
+        # Low #2: beta_252d quarantine window respects lookback_sessions=252 (> min_history_bars=121).
+        bundle, sessions = build_stage14_level1_synthetic_bundle(mode="pure_noise", seed=91, n_sessions=760)
+        t_eval = sessions[350]
+        rights_date = sessions[150]  # 200 sessions back: inside 252d beta window, outside 120d window!
+        actions_mod = dict(bundle.dataset.corporate_actions_by_instrument)
+        actions_mod[2] = list(actions_mod[2]) + [
+            CorporateActionEvent(
+                instrument_id=2,
+                action_type=CorporateActionType.RIGHTS.value,
+                ex_date=rights_date,
+                ratio_numerator=Decimal("1"),
+                ratio_denominator=Decimal("5"),
+                cash_amount=None,
+                is_synthetic=True,
+                source="rights_test",
+            )
+        ]
+        ds_beta_q = replace(bundle.dataset, corporate_actions_by_instrument=actions_mod)
+        bundle_beta_q = replace(bundle, dataset=ds_beta_q)
+        panel_bq = PITPanelBuilder().build(
+            bundle_beta_q,
+            PITPanelConfig(
+                start_date=t_eval,
+                end_date=t_eval,
+                factor_codes=("beta_252d",),
+                horizons=(20,),
+                universe=UniverseSpec(
+                    mode="explicit_instruments",
+                    instrument_ids=tuple(range(1, 31)),
+                    include_synthetic=True,
+                ),
+            ),
+        )
+        assert panel_bq.raw_factors["beta_252d"][t_eval][2] is None
+        assert panel_bq.missing_summary_by_factor["beta_252d"][MissingReason.UNSUPPORTED_ACCOUNTING.value] >= 1
+
+        # Low #3: Multi-year skipped_q4_fys — complete explicit FY2022 Q1..Q4 cleanly supersedes
+        # an earlier FY2021 restated annual fallback without waiting for FY2022 annual.
+        fy21_q = [
+            FundamentalRecord(1, 2021, qn, 1, True, False, True, date(2020 if qn < 4 else 2021, {1: 6, 2: 9, 3: 12, 4: 3}[qn], {1: 30, 2: 30, 3: 31, 4: 31}[qn]), datetime(2021, 4, 15, 10, 0, tzinfo=UTC), {"revenue": 250.0, "net_profit": 25.0})
+            for qn in (1, 2, 3)
+        ]
+        fy21_restated = FundamentalRecord(
+            1, 2021, None, 2, True, True, True, date(2021, 3, 31),
+            datetime(2021, 6, 5, 10, 0, tzinfo=UTC), {"revenue": 600.0, "net_profit": 50.0},
+        )
+        fy22_q_all = [
+            FundamentalRecord(1, 2022, qn, 1, True, False, True, date(2021 if qn < 4 else 2022, {1: 6, 2: 9, 3: 12, 4: 3}[qn], {1: 30, 2: 30, 3: 31, 4: 31}[qn]), datetime(2022, 5, 10, 10, 0, tzinfo=UTC), {"revenue": 300.0, "net_profit": 30.0})
+            for qn in (1, 2, 3, 4)
+        ]
+        snap_next_fy = aggregate_pit_ttm_fundamentals(
+            fy21_q + [fy21_restated] + fy22_q_all,
+            date(2022, 6, 1),
+            include_synthetic=True,
+        )
+        assert snap_next_fy.is_annual_fallback is False
+        assert snap_next_fy.pnl_method == "quarterly_ttm"
+        assert snap_next_fy.revenue_ttm == pytest.approx(1200.0)
+
+        # Low #4: qual_piotroski NULL-prior (INSUFFICIENT_PIT_AVAILABILITY 7) vs fresh <5 criteria (MISSING_SOURCE_DATA 1)
+        raw_bars_25 = {
+            date(2022, 6, 20) - timedelta(days=k): PriceBar(
+                instrument_id=1,
+                trading_date=date(2022, 6, 20) - timedelta(days=k),
+                open=Decimal("100"),
+                high=Decimal("102"),
+                low=Decimal("99"),
+                close=Decimal("101"),
+                volume=25_000,
+                is_suspended=False,
+                is_synthetic=True,
+                source="s",
+            )
+            for k in range(25)
+        }
+        df_25 = pd.DataFrame([{"date": d, "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 25_000} for d in sorted(raw_bars_25)])
+        sl_25 = adjust_ohlcv_clean_slice_as_of(df_25, (), evaluation_date=as_of, mode="total_return", include_synthetic=True)
+        liq_25 = evaluate_upstream_liquidity_gate(clean_bars_df=sl_25.adjusted_df, raw_bars_by_date=raw_bars_25, bar_liquidity_by_date=None, as_of_date=as_of, min_adv_20=1000.0)
+        assert liq_25.passed is True
+        mc_25 = [
+            MarketCapRecord(
+                instrument_id=1,
+                trading_date=as_of,
+                shares_outstanding=100_000,
+                market_cap_inr=Decimal("10000000"),
+                is_synthetic=True,
+                source="s",
+            )
+        ]
+        fy22_fresh = FundamentalRecord(
+            1, 2022, None, 1, True, False, True, date(2022, 3, 31),
+            datetime(2022, 5, 10, 10, 0, tzinfo=UTC),
+            {"total_assets": 1000.0, "total_equity": 600.0, "monetary_unit": "INR"},
+        )
+        fy21_null_pub = FundamentalRecord(
+            1, 2021, None, 1, True, False, True, date(2021, 3, 31),
+            None,
+            {"total_assets": 900.0, "total_equity": 500.0, "monetary_unit": "INR"},
+        )
+        snap_null_prior = aggregate_pit_ttm_fundamentals([fy22_fresh, fy21_null_pub], as_of, include_synthetic=True)
+        res_null_prior = compute_atomic_factor_for_instrument(
+            instrument_id=1, factor_code="qual_piotroski", as_of_date=as_of, listed_date=date(2015, 1, 1),
+            eligible_in_universe=True, liquidity_gate=liq_25, clean_tr_slice=sl_25, clean_split_slice=sl_25,
+            raw_bars_by_date=raw_bars_25, bar_liquidity_by_date=None, actions=(), market_caps=mc_25,
+            fund_snapshot=snap_null_prior, causal_beta=None, include_synthetic=True,
+        )
+        assert res_null_prior.missing_reason == MissingReason.INSUFFICIENT_PIT_AVAILABILITY
+
+        fy21_sparse = replace(fy21_null_pub, published_at=datetime(2021, 5, 10, 10, 0, tzinfo=UTC), metrics={"total_assets": 900.0, "monetary_unit": "INR"})
+        snap_sparse = aggregate_pit_ttm_fundamentals([fy22_fresh, fy21_sparse], as_of, include_synthetic=True)
+        assert snap_sparse.piotroski_evaluable_criteria < 5
+        res_sparse = compute_atomic_factor_for_instrument(
+            instrument_id=1, factor_code="qual_piotroski", as_of_date=as_of, listed_date=date(2015, 1, 1),
+            eligible_in_universe=True, liquidity_gate=liq_25, clean_tr_slice=sl_25, clean_split_slice=sl_25,
+            raw_bars_by_date=raw_bars_25, bar_liquidity_by_date=None, actions=(), market_caps=mc_25,
+            fund_snapshot=snap_sparse, causal_beta=None, include_synthetic=True,
+        )
+        assert res_sparse.missing_reason == MissingReason.MISSING_SOURCE_DATA
+
+        # Low #5 & Info #1..#3: quoted inline secrets, lacs/crs headers, full config hash sensitivity,
+        # and bar_t synthetic defense-in-depth inside evaluate_upstream_liquidity_gate.
+        scrubbed = sanitize_batch_metadata({
+            "msg": 'failed with secret_key="QUOTED_XYZ" and {"api_token": "JSON_SECRET"} while healthy=1'
+        })
+        assert "QUOTED_XYZ" not in scrubbed["msg"]
+        assert "JSON_SECRET" not in scrubbed["msg"]
+        assert "healthy=1" in scrubbed["msg"]
+        assert _NON_INR_HEADER_HINT_RE.search("revenue_in_crs")
+        assert _NON_INR_HEADER_HINT_RE.search("ebitda_lacs")
+
+        base_cfg = PITPanelConfig(
+            start_date=sessions[350],
+            end_date=sessions[350],
+            factor_codes=("val_ep_ttm",),
+            horizons=(20,),
+            universe=UniverseSpec(mode="explicit_instruments", instrument_ids=tuple(range(1, 31)), include_synthetic=True),
+            min_adv_20=10_000.0,
+            max_fundamental_age_override=None,
+        )
+        p_a = PITPanelBuilder().build(bundle, base_cfg)
+        p_b = PITPanelBuilder().build(bundle, replace(base_cfg, max_fundamental_age_override=50))
+        p_c = PITPanelBuilder().build(bundle, replace(base_cfg, min_adv_20=25_000.0))
+        assert p_a.reproducibility_hash != p_b.reproducibility_hash
+        assert p_a.reproducibility_hash != p_c.reproducibility_hash
+
+        liq_synth_blocked = evaluate_upstream_liquidity_gate(
+            clean_bars_df=sl_25.adjusted_df,
+            raw_bars_by_date=raw_bars_25,
+            bar_liquidity_by_date=None,
+            as_of_date=as_of,
+            include_synthetic=False,
+        )
+        assert liq_synth_blocked.passed is False
+        assert liq_synth_blocked.missing_reason == MissingReason.SUSPENDED_OR_ILLIQUID
+
+        # Future-period filing (period_end_date > as_of_date) must NOT mark has_any_filings=True
+        # or change qual_piotroski missingness from MISSING_SOURCE_DATA to INSUFFICIENT_HISTORY!
+        future_fy23 = FundamentalRecord(
+            1,
+            2023,
+            None,
+            1,
+            True,
+            False,
+            True,
+            date(2023, 3, 31),
+            datetime(2023, 5, 10, 10, 0, tzinfo=UTC),
+            {"total_assets": 1200.0, "total_equity": 700.0, "monetary_unit": "INR"},
+        )
+        snap_no_filings = aggregate_pit_ttm_fundamentals([], as_of, include_synthetic=True)
+        snap_with_future = aggregate_pit_ttm_fundamentals([future_fy23], as_of, include_synthetic=True)
+        assert snap_no_filings.has_any_filings is False
+        assert snap_with_future.has_any_filings is False
+        res_empty_f = compute_atomic_factor_for_instrument(
+            instrument_id=1, factor_code="qual_piotroski", as_of_date=as_of, listed_date=date(2015, 1, 1),
+            eligible_in_universe=True, liquidity_gate=liq_25, clean_tr_slice=sl_25, clean_split_slice=sl_25,
+            raw_bars_by_date=raw_bars_25, bar_liquidity_by_date=None, actions=(), market_caps=mc_25,
+            fund_snapshot=snap_no_filings, causal_beta=None, include_synthetic=True,
+        )
+        res_future_f = compute_atomic_factor_for_instrument(
+            instrument_id=1, factor_code="qual_piotroski", as_of_date=as_of, listed_date=date(2015, 1, 1),
+            eligible_in_universe=True, liquidity_gate=liq_25, clean_tr_slice=sl_25, clean_split_slice=sl_25,
+            raw_bars_by_date=raw_bars_25, bar_liquidity_by_date=None, actions=(), market_caps=mc_25,
+            fund_snapshot=snap_with_future, causal_beta=None, include_synthetic=True,
+        )
+        assert res_empty_f.missing_reason == MissingReason.MISSING_SOURCE_DATA
+        assert res_future_f.missing_reason == MissingReason.MISSING_SOURCE_DATA
