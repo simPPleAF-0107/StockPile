@@ -26,6 +26,7 @@ from backend.app.portfolio.manager import CASH_QUANT, FEE_QUANT, quantize_decima
 from .costs import CostSchedule, SlippageModel
 from .data_loader import (
     PointInTimeMarketView,
+    _CausalBacktestAdjustmentCache,
     find_unsupported_actions_in_window,
     resolve_trading_sessions,
 )
@@ -173,6 +174,10 @@ class BacktestEngine:
             settlement_lag_days=config.settlement_lag_days,
             credit_dividend_on_record_date=config.credit_dividend_on_record_date,
         )
+        shared_adj_cache = _CausalBacktestAdjustmentCache(
+            dataset,
+            include_synthetic=config.universe.include_synthetic,
+        )
         executor = ExecutionSimulator(
             config=config,
             cost_schedule=cost_schedule,
@@ -209,6 +214,7 @@ class BacktestEngine:
                     trading_date,
                     config=config,
                     sessions_up_to_date=sessions[: idx + 1],
+                    shared_adj_cache=shared_adj_cache,
                 )
 
                 # 4) Execute queued t_{k-1} orders at t_k open
