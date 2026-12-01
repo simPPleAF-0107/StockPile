@@ -13,9 +13,10 @@ Enforces strict point-in-time data boundaries:
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 import pandas as pd
@@ -25,7 +26,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.core.market_calendar import IndianMarketCalendar
 from backend.app.data.ingestion.fundamental_loader import select_point_in_time_fundamentals
 from backend.app.data.ingestion.universe import is_instrument_eligible_on_date
-from backend.app.data.normalization.adjuster import adjust_ohlcv_as_of
+from backend.app.data.normalization.adjuster import (
+    _FACTOR_Q,
+    _PX_DEC_4,
+    _TURN_DEC_2,
+    NORMALIZATION_METHODOLOGY_VERSION,
+    adjust_ohlcv_as_of,
+)
 from backend.app.database.models.fundamental import Fundamental
 from backend.app.database.models.instrument import (
     Exchange,
@@ -253,6 +260,248 @@ def find_unsupported_actions_in_window(
     return findings
 
 
+_RAW_OHLCV_COLUMNS = [
+    "instrument_id",
+    "date",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "upper_circuit",
+    "lower_circuit",
+    "is_suspended",
+    "is_synthetic",
+    "source",
+]
+
+
+def _bars_to_raw_df(instrument_id: int, bars: list[PriceBar]) -> pd.DataFrame:
+    if not bars:
+        return pd.DataFrame(columns=_RAW_OHLCV_COLUMNS)
+    rows = [
+        {
+            "instrument_id": instrument_id,
+            "date": b.trading_date,
+            "open": float(b.open),
+            "high": float(b.high),
+            "low": float(b.low),
+            "close": float(b.close),
+            "volume": int(b.volume),
+            "upper_circuit": float(b.upper_circuit) if b.upper_circuit is not None else None,
+            "lower_circuit": float(b.lower_circuit) if b.lower_circuit is not None else None,
+            "is_suspended": bool(b.is_suspended),
+            "is_synthetic": bool(b.is_synthetic),
+            "source": b.source,
+        }
+        for b in bars
+    ]
+    return pd.DataFrame(rows)
+
+
+def _actions_to_payload(actions: list[CorporateActionEvent], first_bar_date: date) -> list[dict[str, Any]]:
+    return [
+        {
+            "instrument_id": act.instrument_id,
+            "action_type": act.action_type,
+            "ex_date": act.ex_date,
+            "record_date": act.record_date,
+            "ratio_numerator": act.ratio_numerator,
+            "ratio_denominator": act.ratio_denominator,
+            "cash_amount": act.cash_amount,
+            "notes": act.notes,
+            "source": act.source,
+            "is_synthetic": act.is_synthetic,
+        }
+        for act in actions
+        if act.ex_date > first_bar_date
+    ]
+
+
+class _CausalBacktestAdjustmentCache:
+    """Chronological run-level adjusted OHLCV cache matching fresh `adjust_ohlcv_as_of` bit-for-bit."""
+
+    def __init__(self, dataset: HistoricalDataset, *, include_synthetic: bool) -> None:
+        self._include_synthetic = include_synthetic
+        self._sorted_dates: dict[int, list[date]] = {}
+        self._sorted_bars: dict[int, list[PriceBar]] = {}
+        self._sorted_actions: dict[int, list[CorporateActionEvent]] = {}
+        self._action_dates: dict[int, list[date]] = {}
+        # Cache stores (prev_eval_date, col_lists, cached_df, first_bar_date)
+        self._cache: dict[tuple[int, str], tuple[date, dict[str, list[Any]], pd.DataFrame, date | None]] = {}
+
+        for iid, bars_map in dataset.bars_by_instrument.items():
+            pairs = sorted(
+                (d, b) for d, b in bars_map.items() if include_synthetic or not b.is_synthetic
+            )
+            self._sorted_dates[iid] = [d for d, _ in pairs]
+            self._sorted_bars[iid] = [b for _, b in pairs]
+
+        for iid, acts in dataset.corporate_actions_by_instrument.items():
+            filt = sorted(
+                (a for a in acts if include_synthetic or not a.is_synthetic),
+                key=lambda a: a.ex_date,
+            )
+            self._sorted_actions[iid] = filt
+            self._action_dates[iid] = [a.ex_date for a in filt]
+
+    @staticmethod
+    def _build_unadjusted_col_delta(
+        instrument_id: int,
+        bars: list[PriceBar],
+        adj_mode: Literal["split_bonus_only", "total_return"],
+    ) -> tuple[dict[str, list[Any]], bool]:
+        cols: dict[str, list[Any]] = {
+            "instrument_id": [],
+            "date": [],
+            "open": [],
+            "high": [],
+            "low": [],
+            "close": [],
+            "volume": [],
+            "upper_circuit": [],
+            "lower_circuit": [],
+            "is_suspended": [],
+            "is_synthetic": [],
+            "source": [],
+            "raw_open": [],
+            "raw_high": [],
+            "raw_low": [],
+            "raw_close": [],
+            "raw_volume": [],
+            "split_bonus_factor": [],
+            "dividend_factor": [],
+            "adjustment_factor": [],
+            "adjusted_turnover_inr": [],
+            "price_series_type": [],
+            "evaluation_date": [],
+            "methodology_version": [],
+        }
+        series_type = "TOTAL_RETURN_ADJUSTED" if adj_mode == "total_return" else "SPLIT_BONUS_ADJUSTED"
+        any_synth = False
+        f_one = float(Decimal("1").quantize(_FACTOR_Q, rounding=ROUND_HALF_UP))
+        for b in bars:
+            raw_o = Decimal(str(float(b.open)))
+            raw_h = Decimal(str(float(b.high)))
+            raw_l = Decimal(str(float(b.low)))
+            raw_c = Decimal(str(float(b.close)))
+            raw_v = Decimal(int(b.volume))
+
+            o_dec = raw_o.quantize(_PX_DEC_4, rounding=ROUND_HALF_UP)
+            c_dec = raw_c.quantize(_PX_DEC_4, rounding=ROUND_HALF_UP)
+            h_dec = max(o_dec, c_dec, raw_h.quantize(_PX_DEC_4, rounding=ROUND_HALF_UP))
+            l_dec = min(o_dec, c_dec, raw_l.quantize(_PX_DEC_4, rounding=ROUND_HALF_UP))
+            turn = (raw_c * raw_v).quantize(_TURN_DEC_2, rounding=ROUND_HALF_UP)
+
+            any_synth = any_synth or bool(b.is_synthetic)
+            cols["instrument_id"].append(instrument_id)
+            cols["date"].append(b.trading_date)
+            cols["open"].append(float(o_dec))
+            cols["high"].append(float(h_dec))
+            cols["low"].append(float(l_dec))
+            cols["close"].append(float(c_dec))
+            cols["volume"].append(float(raw_v))
+            cols["upper_circuit"].append(float(b.upper_circuit) if b.upper_circuit is not None else None)
+            cols["lower_circuit"].append(float(b.lower_circuit) if b.lower_circuit is not None else None)
+            cols["is_suspended"].append(bool(b.is_suspended))
+            cols["is_synthetic"].append(bool(b.is_synthetic))
+            cols["source"].append(b.source)
+            cols["raw_open"].append(float(raw_o))
+            cols["raw_high"].append(float(raw_h))
+            cols["raw_low"].append(float(raw_l))
+            cols["raw_close"].append(float(raw_c))
+            cols["raw_volume"].append(int(raw_v))
+            cols["split_bonus_factor"].append(f_one)
+            cols["dividend_factor"].append(f_one)
+            cols["adjustment_factor"].append(f_one)
+            cols["adjusted_turnover_inr"].append(float(turn))
+            cols["price_series_type"].append(series_type)
+            cols["evaluation_date"].append(None)
+            cols["methodology_version"].append(NORMALIZATION_METHODOLOGY_VERSION)
+        return cols, any_synth
+
+    def get_raw_df(self, instrument_id: int, as_of_date: date) -> pd.DataFrame:
+        dates = self._sorted_dates.get(instrument_id)
+        if not dates:
+            return pd.DataFrame(columns=_RAW_OHLCV_COLUMNS)
+        end_idx = bisect_right(dates, as_of_date)
+        return _bars_to_raw_df(instrument_id, self._sorted_bars[instrument_id][:end_idx])
+
+    def get_adjusted_df(
+        self,
+        instrument_id: int,
+        as_of_date: date,
+        mode: str = "split_bonus_only",
+    ) -> pd.DataFrame:
+        adj_mode: Literal["split_bonus_only", "total_return"] = (
+            "total_return" if mode == "total_return" else "split_bonus_only"
+        )
+        key = (instrument_id, adj_mode)
+        cached = self._cache.get(key)
+        dates = self._sorted_dates.get(instrument_id, [])
+        bars = self._sorted_bars.get(instrument_id, [])
+
+        if cached is not None:
+            prev_eval, col_lists, prev_df, prev_first_d = cached
+            if as_of_date == prev_eval:
+                return prev_df
+            if as_of_date > prev_eval:
+                act_dates = self._action_dates.get(instrument_id, [])
+                has_new_action = (
+                    bisect_right(act_dates, as_of_date) > bisect_right(act_dates, prev_eval)
+                )
+                end_idx = bisect_right(dates, as_of_date)
+                start_idx = bisect_right(dates, prev_eval)
+                if not prev_df.empty and not has_new_action:
+                    if end_idx == start_idx:
+                        n_rows = len(prev_df)
+                        col_lists["evaluation_date"] = [as_of_date] * n_rows
+                        out_df = prev_df.copy()
+                        out_df["evaluation_date"] = as_of_date
+                        self._cache[key] = (as_of_date, col_lists, out_df, prev_first_d)
+                        return out_df
+                    delta_cols, delta_synth = self._build_unadjusted_col_delta(
+                        instrument_id,
+                        bars[start_idx:end_idx],
+                        adj_mode,
+                    )
+                    for col, vals in delta_cols.items():
+                        col_lists[col].extend(vals)
+                    n_rows = len(col_lists["date"])
+                    prev_synth = bool(col_lists["is_synthetic"][0]) if n_rows > len(delta_cols["date"]) else False
+                    combined_synth = bool(prev_synth or delta_synth)
+                    col_lists["evaluation_date"] = [as_of_date] * n_rows
+                    col_lists["is_synthetic"] = [combined_synth] * n_rows
+                    out_df = pd.DataFrame(col_lists)
+                    self._cache[key] = (as_of_date, col_lists, out_df, prev_first_d)
+                    return out_df
+                if prev_df.empty and end_idx == 0:
+                    self._cache[key] = (as_of_date, col_lists, prev_df, None)
+                    return prev_df
+
+        end_idx = bisect_right(dates, as_of_date)
+        raw_df = _bars_to_raw_df(instrument_id, bars[:end_idx])
+        if raw_df.empty:
+            self._cache[key] = (as_of_date, {}, raw_df, None)
+            return raw_df
+
+        first_bar_date: date = raw_df["date"].iloc[0]
+        acts = self._sorted_actions.get(instrument_id, [])
+        act_dates = self._action_dates.get(instrument_id, [])
+        act_end = bisect_right(act_dates, as_of_date)
+        actions_payload = _actions_to_payload(acts[:act_end], first_bar_date)
+        adj_df = adjust_ohlcv_as_of(
+            raw_df,
+            actions_payload,
+            evaluation_date=as_of_date,
+            mode=adj_mode,
+            return_metadata=False,
+        )
+        col_lists = {str(c): adj_df[c].tolist() for c in adj_df.columns}
+        self._cache[key] = (as_of_date, col_lists, adj_df, first_bar_date)
+        return adj_df
+
+
 class PointInTimeMarketView:
     """Strictly causal market, corporate-action, and fundamental view as of `as_of_date`.
 
@@ -267,6 +516,7 @@ class PointInTimeMarketView:
         *,
         config: BacktestConfig,
         sessions_up_to_date: list[date],
+        shared_adj_cache: _CausalBacktestAdjustmentCache | None = None,
     ) -> None:
         self._dataset = dataset
         self.as_of_date = as_of_date
@@ -274,6 +524,7 @@ class PointInTimeMarketView:
         self._sessions_up_to_date = list(sessions_up_to_date)
         self._session_idx_map = {d: idx for idx, d in enumerate(self._sessions_up_to_date)}
         self._adj_cache: dict[tuple[int, str], pd.DataFrame] = {}
+        self._shared_adj_cache = shared_adj_cache
 
     def get_instrument_meta(self, instrument_id: int) -> InstrumentMeta | None:
         meta = self._dataset.instruments.get(instrument_id)
@@ -378,44 +629,16 @@ class PointInTimeMarketView:
 
     def get_raw_ohlcv_df(self, instrument_id: int) -> pd.DataFrame:
         """Return raw OHLCV DataFrame strictly sorted ascending for `date <= as_of_date`."""
+        if self._shared_adj_cache is not None:
+            return self._shared_adj_cache.get_raw_df(instrument_id, self.as_of_date)
         bars = self._dataset.bars_by_instrument.get(instrument_id, {})
         include_synth = self._config.universe.include_synthetic
-        rows = [
-            {
-                "instrument_id": instrument_id,
-                "date": d,
-                "open": float(b.open),
-                "high": float(b.high),
-                "low": float(b.low),
-                "close": float(b.close),
-                "volume": int(b.volume),
-                "upper_circuit": float(b.upper_circuit) if b.upper_circuit is not None else None,
-                "lower_circuit": float(b.lower_circuit) if b.lower_circuit is not None else None,
-                "is_suspended": bool(b.is_suspended),
-                "is_synthetic": bool(b.is_synthetic),
-                "source": b.source,
-            }
-            for d, b in sorted(bars.items())
-            if d <= self.as_of_date and (include_synth or not b.is_synthetic)
+        filtered = [
+            b
+            for _, b in sorted(bars.items())
+            if _ <= self.as_of_date and (include_synth or not b.is_synthetic)
         ]
-        if not rows:
-            return pd.DataFrame(
-                columns=[
-                    "instrument_id",
-                    "date",
-                    "open",
-                    "high",
-                    "low",
-                    "close",
-                    "volume",
-                    "upper_circuit",
-                    "lower_circuit",
-                    "is_suspended",
-                    "is_synthetic",
-                    "source",
-                ]
-            )
-        return pd.DataFrame(rows)
+        return _bars_to_raw_df(instrument_id, filtered)
 
     def get_corporate_actions_up_to(self, instrument_id: int) -> list[CorporateActionEvent]:
         """Return corporate actions strictly with `ex_date <= as_of_date`."""
@@ -426,40 +649,23 @@ class PointInTimeMarketView:
             if act.ex_date <= self.as_of_date and (include_synth or not act.is_synthetic)
         ]
 
-    def get_adjusted_ohlcv(
-        self,
-        instrument_id: int,
-        *,
-        mode: str = "split_bonus_only",
-    ) -> pd.DataFrame:
-        """Return causally backward-adjusted OHLCV as of `as_of_date`."""
+    def _get_adjusted_df_view(self, instrument_id: int, *, mode: str = "split_bonus_only") -> pd.DataFrame:
+        if self._shared_adj_cache is not None:
+            return self._shared_adj_cache.get_adjusted_df(instrument_id, self.as_of_date, mode=mode)
         cache_key = (instrument_id, mode)
         if cache_key in self._adj_cache:
-            return self._adj_cache[cache_key].copy()
+            return self._adj_cache[cache_key]
 
         raw_df = self.get_raw_ohlcv_df(instrument_id)
         if raw_df.empty:
             self._adj_cache[cache_key] = raw_df
-            return raw_df.copy()
+            return raw_df
 
         first_bar_date: date = raw_df["date"].iloc[0]
-        actions_payload: list[dict[str, Any]] = [
-            {
-                "instrument_id": act.instrument_id,
-                "action_type": act.action_type,
-                "ex_date": act.ex_date,
-                "record_date": act.record_date,
-                "ratio_numerator": act.ratio_numerator,
-                "ratio_denominator": act.ratio_denominator,
-                "cash_amount": act.cash_amount,
-                "notes": act.notes,
-                "source": act.source,
-                "is_synthetic": act.is_synthetic,
-            }
-            for act in self.get_corporate_actions_up_to(instrument_id)
-            # Actions strictly on/before the earliest loaded bar have factor 1.0 on all bars
-            if act.ex_date > first_bar_date
-        ]
+        actions_payload = _actions_to_payload(
+            self.get_corporate_actions_up_to(instrument_id),
+            first_bar_date,
+        )
         adj_mode: Literal["split_bonus_only", "total_return"] = (
             "total_return" if mode == "total_return" else "split_bonus_only"
         )
@@ -471,11 +677,20 @@ class PointInTimeMarketView:
             return_metadata=False,
         )
         self._adj_cache[cache_key] = adj_df
-        return adj_df.copy()
+        return adj_df
+
+    def get_adjusted_ohlcv(
+        self,
+        instrument_id: int,
+        *,
+        mode: str = "split_bonus_only",
+    ) -> pd.DataFrame:
+        """Return causally backward-adjusted OHLCV as of `as_of_date`."""
+        return self._get_adjusted_df_view(instrument_id, mode=mode).copy()
 
     def get_causal_adv_20(self, instrument_id: int) -> Decimal | None:
         """Compute causal 20-session average split-adjusted daily volume `<= as_of_date`."""
-        adj_df = self.get_adjusted_ohlcv(instrument_id, mode="split_bonus_only")
+        adj_df = self._get_adjusted_df_view(instrument_id, mode="split_bonus_only")
         if adj_df.empty or len(adj_df) < 20:
             return None
         tail_vols = pd.to_numeric(adj_df["volume"].iloc[-20:], errors="coerce").dropna()
